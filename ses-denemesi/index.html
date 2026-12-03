@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<title>JetTakip — ses denemesi</title>
+<!--
+  Bas-konuş telefon denemesi (03.12). TEK DOSYA, sunucusuz: hiçbir yere veri göndermez, dışarıdan hiçbir şey yüklemez
+  (ağ isteği yok). Kayıt sadece bu sayfanın belleğinde durur; sayfa kapanınca gider.
+  Amaç: iPhone ile Android arasında ortak ses biçimini bulmak (docs/plan/BAS-KONUS-PLANI.md, en büyük risk).
+  Mikrofon HTTPS ister: sayfa https altında (ya da bilgisayarda localhost) açılmalı.
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 14px 14px 40px; font: 17px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f5f7; color: #16181d; }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  p.alt { margin: 0 0 12px; color: #5a6170; font-size: 14px; }
+  .adim { background: #fff; border-radius: 14px; padding: 12px; margin: 0 0 12px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .adim h2 { font-size: 16px; margin: 0 0 8px; }
+  button, .dosya { display: block; width: 100%; min-height: 58px; margin: 8px 0 0; padding: 12px; border: 0; border-radius: 12px; font: inherit; font-weight: 600;
+    background: #1f6feb; color: #fff; text-align: center; cursor: pointer; }
+  button.ikincil, .dosya { background: #e6e9ef; color: #16181d; }
+  button.kayit { background: #c62828; }
+  button:disabled { opacity: .45; }
+  select { width: 100%; min-height: 50px; font: inherit; border-radius: 10px; border: 1px solid #c9ced8; padding: 8px; background: #fff; margin-top: 6px; }
+  label.s { display: block; font-size: 14px; color: #5a6170; margin-top: 8px; }
+  input[type=file] { display: none; }
+  #sonuc { white-space: pre-wrap; word-break: break-word; font: 14px/1.45 ui-monospace, Menlo, Consolas, monospace; background: #101418; color: #e8edf2; border-radius: 12px; padding: 12px; margin: 0; }
+  #durum { min-height: 22px; margin-top: 8px; font-size: 15px; color: #5a6170; }
+  .uyari { background: #fff4d6; border-radius: 12px; padding: 10px 12px; margin: 0 0 12px; font-size: 15px; }
+  .gizli { display: none; }
+</style>
+</head>
+<body>
+<h1>Ses denemesi</h1>
+<p class="alt">Bu sayfa hiçbir yere veri göndermez. Sırayla 1 → 4'ü yap, en alttaki kutunun ekran görüntüsünü gönder.</p>
+<div id="uyari" class="uyari gizli"></div>
+
+<div class="adim">
+  <h2>1 · Kaydet (5 saniye)</h2>
+  <label class="s">Kayıt biçimi
+    <select id="bicim"></select>
+  </label>
+  <label class="s">Kalite
+    <select id="kalite">
+      <option value="0">Telefonun kendi ayarı</option>
+      <option value="32000">Düşük (32 kbps)</option>
+      <option value="24000">Daha düşük (24 kbps)</option>
+      <option value="16000">En düşük (16 kbps)</option>
+    </select>
+  </label>
+  <button id="kaydet" class="kayit">● 5 saniye kaydet</button>
+  <div id="durum"></div>
+</div>
+
+<div class="adim">
+  <h2>2 · Kaydı dinle</h2>
+  <button id="dinle" disabled>▶ Kaydı dinle</button>
+  <button id="gecikmeli" class="ikincil" disabled>⏱ 5 saniye sonra kendiliğinden çal</button>
+</div>
+
+<div class="adim">
+  <h2>3 · Kaydı diğer telefona gönder</h2>
+  <button id="paylas" disabled>↗ Paylaş (WhatsApp vb.)</button>
+  <button id="indir" class="ikincil" disabled>⬇ Dosya olarak indir</button>
+</div>
+
+<div class="adim">
+  <h2>4 · Diğer telefondan gelen dosyayı çal</h2>
+  <label class="dosya" for="dosya">📂 Dosya seç ve çal</label>
+  <input id="dosya" type="file" accept="audio/*,video/mp4,video/webm,.webm,.mp4,.m4a,.aac,.ogg,.weba" />
+</div>
+
+<div class="adim">
+  <h2>Sonuç (bunun ekran görüntüsünü gönder)</h2>
+  <pre id="sonuc">hazırlanıyor…</pre>
+  <button id="kopyala" class="ikincil">Sonucu kopyala</button>
+</div>
+
+<script>
+'use strict';
+// ---------------------------------------------------------------- saf yardımcılar (testte de kullanılır)
+var SINIR_KB = 300;   // merkez taslağındaki en büyük ses (supabase/migrations-taslak/…_bas_konus.sql)
+var EN_UZUN_SN = 30;  // en uzun mesaj
+var KAYIT_SN = 5;
+
+// Denenen biçimler: [kısa ad, MediaRecorder türü, canPlayType türü, dosya uzantısı]
+var BICIMLER = [
+  ['mp4/aac', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4; codecs="mp4a.40.2"', 'm4a'],
+  ['mp4', 'audio/mp4', 'audio/mp4', 'm4a'],
+  ['webm/opus', 'audio/webm;codecs=opus', 'audio/webm; codecs="opus"', 'webm'],
+  ['webm', 'audio/webm', 'audio/webm', 'webm'],
+  ['ogg/opus', 'audio/ogg;codecs=opus', 'audio/ogg; codecs="opus"', 'ogg'],
+  ['mp4/opus', 'audio/mp4;codecs=opus', 'audio/mp4; codecs="opus"', 'm4a']
+];
+
+function kb(bayt) { return Math.round(bayt / 1024); }
+
+/** Kaydın boyutundan 30 saniyelik tahmin (KB). Süre 0 ise null. */
+function tahmin30(bayt, sureMs) {
+  if (!(sureMs > 0) || !(bayt > 0)) return null;
+  return Math.round((bayt / (sureMs / 1000)) * EN_UZUN_SN / 1024);
+}
+
+/** Tarayıcı kimliğinden kısa telefon adı (kişisel bilgi yok). */
+function telefonAdi(ua) {
+  ua = String(ua || '');
+  var m;
+  var cihaz = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : 'bilinmiyor';
+  var surum = '';
+  if ((m = ua.match(/(?:iPhone )?OS (\d+)[_.](\d+)/)) && /iPhone|iPad/.test(ua)) surum = ' iOS ' + m[1] + '.' + m[2];
+  else if ((m = ua.match(/Android (\d+(?:\.\d+)?)/))) surum = ' ' + m[1];
+  var tarayici = (m = ua.match(/CriOS\/(\d+)/)) ? 'Chrome ' + m[1] : (m = ua.match(/FxiOS\/(\d+)/)) ? 'Firefox ' + m[1] : (m = ua.match(/SamsungBrowser\/(\d+)/)) ? 'Samsung ' + m[1]
+    : (m = ua.match(/Edg\w*\/(\d+)/)) ? 'Edge ' + m[1] : (m = ua.match(/Chrome\/(\d+)/)) ? 'Chrome ' + m[1] : (m = ua.match(/Firefox\/(\d+)/)) ? 'Firefox ' + m[1]
+    : (m = ua.match(/Version\/(\d+)[^ ]* .*Safari/)) ? 'Safari ' + m[1] : /wv\)/.test(ua) ? 'uygulama içi' : 'tarayıcı ?';
+  return cihaz + surum + ' · ' + tarayici;
+}
+
+/** Dosya adı için uzantı: önce tür, sonra bilinen biçimler. */
+function uzanti(tur) {
+  tur = String(tur || '').toLowerCase();
+  if (tur.indexOf('webm') >= 0) return 'webm';
+  if (tur.indexOf('ogg') >= 0) return 'ogg';
+  if (tur.indexOf('mp4') >= 0 || tur.indexOf('aac') >= 0 || tur.indexOf('m4a') >= 0) return 'm4a';
+  if (tur.indexOf('mpeg') >= 0) return 'mp3';
+  if (tur.indexOf('wav') >= 0) return 'wav';
+  return 'bin';
+}
+
+/** Sonuç kutusunun metni. d: toplanan durum. Kısa satırlar; müşteri / kişi bilgisi yok. */
+function sonucMetni(d) {
+  var s = [];
+  var evet = function (v) { return v === true ? 'EVET' : v === false ? 'HAYIR' : '—'; };
+  s.push('JetTakip ses denemesi · ' + (d.saat || ''));
+  s.push('Telefon: ' + (d.telefon || '?') + (d.anaEkran ? ' · ana ekrandan' : ''));
+  s.push('Güvenli bağlantı: ' + evet(d.guvenli) + ' · Mikrofon: ' + (d.mikrofon || 'denenmedi'));
+  s.push('KAYDEDEBİLİR: ' + (d.kayitDestek == null ? 'kayıt aracı yok' : (d.kayitDestek.length ? d.kayitDestek.join(', ') : 'hiçbiri')));
+  s.push('ÇALABİLİR: ' + ((d.calDestek || []).length ? d.calDestek.join(', ') : 'hiçbiri'));
+  if (d.kayit) {
+    var k = d.kayit;
+    var t = tahmin30(k.bayt, k.sureMs);
+    s.push('KAYIT: ' + (k.tur || 'tür yok') + (k.kalite ? ' · ' + Math.round(k.kalite / 1000) + ' kbps istendi' : ''));
+    s.push('  ' + (k.sureMs / 1000).toFixed(1) + ' sn · ' + kb(k.bayt) + ' KB · 30 sn ≈ ' + (t == null ? '?' : t + ' KB ' + (t > SINIR_KB ? '(SINIRI AŞAR, sınır ' + SINIR_KB + ')' : '(sığar)')));
+    s.push('  Kendi kaydını çaldı: ' + evet(k.caldi) + (k.calHata ? ' (' + k.calHata + ')' : ''));
+  } else {
+    s.push('KAYIT: ' + (d.kayitHata ? 'OLMADI (' + d.kayitHata + ')' : 'henüz yok'));
+  }
+  if (d.gecikmeli != null) s.push('Dokunmadan çalma (5 sn sonra): ' + evet(d.gecikmeli) + (d.gecikmeliHata ? ' (' + d.gecikmeliHata + ')' : ''));
+  if (d.paylasim) s.push('Paylaşım: ' + d.paylasim);
+  (d.gelenler || []).forEach(function (g) {
+    s.push('GELEN DOSYA: ' + (g.tur || 'tür yok') + ' (.' + g.uzanti + ') · ' + kb(g.bayt) + ' KB' + (g.sureSn ? ' · ' + g.sureSn.toFixed(1) + ' sn' : ''));
+    s.push('  Çaldı: ' + evet(g.caldi) + (g.hata ? ' (' + g.hata + ')' : ''));
+  });
+  return s.join('\n');
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { BICIMLER: BICIMLER, SINIR_KB: SINIR_KB, kb: kb, tahmin30: tahmin30, telefonAdi: telefonAdi, uzanti: uzanti, sonucMetni: sonucMetni };
+
+// ---------------------------------------------------------------- sayfa
+if (typeof document !== 'undefined') (function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var d = { gelenler: [] };
+  var kayitBlob = null, kayitUrl = null;
+  var calici = new Audio();
+  calici.preload = 'auto';
+
+  function yaz() { $('sonuc').textContent = sonucMetni(d); }
+  function durum(m) { $('durum').textContent = m || ''; }
+  function hataAdi(e) { return (e && (e.name || e.message)) ? String(e.name || e.message).slice(0, 40) : 'hata'; }
+  function medyaHata(el) { var k = el.error && el.error.code; return k ? 'çalma hatası ' + k + (k === 4 ? ': biçim desteklenmiyor' : k === 3 ? ': çözülemedi' : '') : 'çalma hatası'; }
+
+  // --- başlangıç: neler destekleniyor
+  var p = new Date();
+  d.saat = ('0' + p.getDate()).slice(-2) + '.' + ('0' + (p.getMonth() + 1)).slice(-2) + ' ' + ('0' + p.getHours()).slice(-2) + ':' + ('0' + p.getMinutes()).slice(-2);
+  d.telefon = telefonAdi(navigator.userAgent);
+  d.anaEkran = Boolean(navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
+  d.guvenli = window.isSecureContext === true;
+  var MR = window.MediaRecorder;
+  d.kayitDestek = MR && typeof MR.isTypeSupported === 'function' ? BICIMLER.filter(function (b) { try { return MR.isTypeSupported(b[1]); } catch (e) { return false; } }).map(function (b) { return b[0]; }) : null;
+  d.calDestek = BICIMLER.map(function (b) { var c = ''; try { c = calici.canPlayType(b[2]); } catch (e) { c = ''; } return c ? b[0] + (c === 'probably' ? '' : '(belki)') : null; }).filter(Boolean);
+
+  var secim = $('bicim');
+  var o0 = document.createElement('option'); o0.value = ''; o0.textContent = 'Telefonun kendi seçimi'; secim.appendChild(o0);
+  if (d.kayitDestek) BICIMLER.forEach(function (b) {
+    if (d.kayitDestek.indexOf(b[0]) < 0) return;
+    var o = document.createElement('option'); o.value = b[1]; o.textContent = b[0]; secim.appendChild(o);
+  });
+
+  var engel = '';
+  if (!d.guvenli) engel = 'Bu sayfa güvenli bağlantıyla (https) açılmamış; mikrofon çalışmaz. 4. adım (gelen dosyayı çalma) yine denenebilir.';
+  else if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) engel = 'Bu tarayıcı mikrofon kaydına izin vermiyor.';
+  else if (!MR) engel = 'Bu tarayıcıda kayıt aracı yok (MediaRecorder).';
+  if (engel) { $('uyari').textContent = engel; $('uyari').classList.remove('gizli'); $('kaydet').disabled = true; }
+  yaz();
+
+  // --- 1: kaydet
+  $('kaydet').addEventListener('click', function () {
+    var dugme = $('kaydet');
+    dugme.disabled = true;
+    d.kayitHata = null;
+    durum('Mikrofon izni isteniyor…');
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (akis) {
+      d.mikrofon = 'izin verildi';
+      var secenek = {};
+      if (secim.value) secenek.mimeType = secim.value;
+      var kalite = Number($('kalite').value) || 0;
+      if (kalite) secenek.audioBitsPerSecond = kalite;
+      var kayitci;
+      try { kayitci = new MR(akis, secenek); } catch (e) {
+        akis.getTracks().forEach(function (t) { t.stop(); });
+        d.kayitHata = 'kayıt başlamadı: ' + hataAdi(e); dugme.disabled = false; durum(''); yaz(); return;
+      }
+      var parcalar = [], bas = 0, sayac = null;
+      kayitci.ondataavailable = function (e) { if (e.data && e.data.size) parcalar.push(e.data); };
+      kayitci.onerror = function (e) { d.kayitHata = 'kayıt hatası: ' + hataAdi(e.error || e); };
+      kayitci.onstop = function () {
+        clearInterval(sayac);
+        var sure = Date.now() - bas;
+        akis.getTracks().forEach(function (t) { t.stop(); });
+        var tur = kayitci.mimeType || (parcalar[0] && parcalar[0].type) || secim.value || '';
+        var blob = new Blob(parcalar, { type: tur });
+        dugme.disabled = false;
+        if (!blob.size) { d.kayit = null; d.kayitHata = d.kayitHata || 'kayıt boş geldi'; durum('Kayıt alınamadı.'); yaz(); return; }
+        if (kayitUrl) URL.revokeObjectURL(kayitUrl);
+        kayitBlob = blob; kayitUrl = URL.createObjectURL(blob);
+        d.kayit = { tur: tur, bayt: blob.size, sureMs: sure, kalite: kalite, caldi: null };
+        d.gecikmeli = null; d.gecikmeliHata = null;
+        ['dinle', 'gecikmeli', 'paylas', 'indir'].forEach(function (id) { $(id).disabled = false; });
+        durum('Kayıt tamam. Şimdi 2. adım: dinle.');
+        yaz();
+      };
+      bas = Date.now();
+      kayitci.start();
+      durum('● Kaydediliyor… konuş (' + KAYIT_SN + ')');
+      sayac = setInterval(function () { var k = KAYIT_SN - Math.floor((Date.now() - bas) / 1000); durum('● Kaydediliyor… konuş (' + Math.max(0, k) + ')'); }, 250);
+      setTimeout(function () { try { if (kayitci.state !== 'inactive') kayitci.stop(); } catch (e) { /* zaten durmuş */ } }, KAYIT_SN * 1000);
+    }).catch(function (e) {
+      d.mikrofon = e && e.name === 'NotAllowedError' ? 'İZİN VERİLMEDİ' : 'açılamadı (' + hataAdi(e) + ')';
+      dugme.disabled = false; durum('Mikrofon açılamadı.'); yaz();
+    });
+  });
+
+  // --- 2: dinle
+  function cal(url, bitti) {
+    var tamam = false;
+    var son = function (okMu, hata) { if (tamam) return; tamam = true; calici.onended = calici.onerror = null; bitti(okMu, hata); };
+    calici.onended = function () { son(true); };
+    calici.onerror = function () { son(false, medyaHata(calici)); };
+    calici.src = url;
+    var soz;
+    try { soz = calici.play(); } catch (e) { son(false, hataAdi(e)); return; }
+    if (soz && soz.catch) soz.catch(function (e) { son(false, e && e.name === 'NotAllowedError' ? 'dokunmadan çalmaya izin yok' : hataAdi(e)); });
+  }
+  $('dinle').addEventListener('click', function () {
+    if (!kayitUrl) return;
+    durum('Çalıyor…');
+    cal(kayitUrl, function (okMu, hata) { d.kayit.caldi = okMu; d.kayit.calHata = hata || null; durum(okMu ? 'Çaldı. Sesi duyduysan tamam.' : 'Çalınamadı.'); yaz(); });
+  });
+  $('gecikmeli').addEventListener('click', function () {
+    if (!kayitUrl) return;
+    $('gecikmeli').disabled = true;
+    durum('5 saniye bekle, ekrana dokunma…');
+    setTimeout(function () {
+      cal(kayitUrl, function (okMu, hata) { d.gecikmeli = okMu; d.gecikmeliHata = hata || null; $('gecikmeli').disabled = false; durum(okMu ? 'Kendiliğinden çaldı.' : 'Kendiliğinden çalamadı.'); yaz(); });
+    }, 5000);
+  });
+
+  // --- 3: paylaş / indir
+  function dosyaAdi() { return 'ses-denemesi-' + (/iPhone|iPad/.test(navigator.userAgent) ? 'iphone' : /Android/.test(navigator.userAgent) ? 'android' : 'diger') + '.' + uzanti(d.kayit && d.kayit.tur); }
+  $('paylas').addEventListener('click', function () {
+    if (!kayitBlob) return;
+    var dosya;
+    try { dosya = new File([kayitBlob], dosyaAdi(), { type: (kayitBlob.type || '').split(';')[0] || 'application/octet-stream' }); } catch (e) { dosya = null; }
+    if (!dosya || !navigator.canShare || !navigator.canShare({ files: [dosya] })) { d.paylasim = 'bu telefonda dosya paylaşımı yok → İndir düğmesi'; yaz(); return; }
+    navigator.share({ files: [dosya] }).then(function () { d.paylasim = 'paylaşıldı (' + dosya.name + ')'; yaz(); })
+      .catch(function (e) { d.paylasim = e && e.name === 'AbortError' ? 'vazgeçildi' : 'paylaşılamadı (' + hataAdi(e) + ')'; yaz(); });
+  });
+  $('indir').addEventListener('click', function () {
+    if (!kayitUrl) return;
+    var a = document.createElement('a');
+    a.href = kayitUrl; a.download = dosyaAdi();
+    document.body.appendChild(a); a.click(); a.remove();
+    d.paylasim = 'indirildi (' + a.download + ')'; yaz();
+  });
+
+  // --- 4: gelen dosya
+  $('dosya').addEventListener('change', function () {
+    var f = this.files && this.files[0];
+    this.value = '';
+    if (!f) return;
+    var g = { tur: f.type, uzanti: (f.name.split('.').pop() || '').toLowerCase().slice(0, 5), bayt: f.size, caldi: null };
+    d.gelenler = d.gelenler.slice(-1).concat([g]); // ekrana sığsın: son iki dosya
+    var url = URL.createObjectURL(f);
+    calici.onloadedmetadata = function () { if (isFinite(calici.duration) && calici.duration > 0) { g.sureSn = calici.duration; yaz(); } };
+    durum('Gelen dosya çalınıyor…');
+    yaz();
+    cal(url, function (okMu, hata) { g.caldi = okMu; g.hata = hata || null; calici.onloadedmetadata = null; URL.revokeObjectURL(url); durum(okMu ? 'Gelen dosya çaldı.' : 'Gelen dosya çalınamadı.'); yaz(); });
+  });
+
+  // --- sonucu kopyala
+  $('kopyala').addEventListener('click', function () {
+    var metin = $('sonuc').textContent;
+    var bitti = function (okMu) { $('kopyala').textContent = okMu ? 'Kopyalandı ✓' : 'Kopyalanamadı — ekran görüntüsü al'; setTimeout(function () { $('kopyala').textContent = 'Sonucu kopyala'; }, 2500); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(metin).then(function () { bitti(true); }, function () { bitti(false); });
+    else bitti(false);
+  });
+})();
+</script>
+</body>
+</html>
