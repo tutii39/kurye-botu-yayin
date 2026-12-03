@@ -381,6 +381,7 @@ const FEATURES = [
   { key: 'migros', label: 'Migros Yemek bağlantısı (Chrome eklentisi)', defaultOff: true },
   { key: 'trendyol_status', label: 'Trendyol / Getir "Yola çıktı / Teslim edildi" düğmeleri', defaultOff: true, minVersion: '2.9.8' },
   { key: 'kurye_defteri', label: 'Kurye uygulaması defteri (siparişleri ortak deftere de yazar)', defaultOff: true, minVersion: '2.9.9' },
+  { key: 'kurye_platform', label: 'Kurye teslim edince platformda da bildir (Trendyol / Getir)', defaultOff: true, minVersion: '2.9.15' },
 ];
 const CMD_LABEL = { restart: 'Yeniden başlat', upload_logs: 'Kayıt iste', update_now: 'Şimdi güncelle', wa_reset: "WhatsApp'ı sıfırla (QR göster)" };
 
@@ -477,6 +478,7 @@ function programSupports(i, f) {
   if (f.key === 'trendyol_status' && st.trendyol_status_supported) return true;
   if (f.key === 'map_link' && st.map_link_supported) return true;
   if (f.key === 'kurye_defteri' && st.kurye_defteri_supported) return true;
+  if (f.key === 'kurye_platform' && st.kurye_platform_supported) return true;
   return false;
 }
 
@@ -679,6 +681,7 @@ function settingsBlock(i) {
       ${migrosSettings(v, cur, st)}
       ${cur && 'WATCHDOG_URL' in cur ? `<label class="full">Bekçi adresi (healthchecks.io; boş = kapalı)<input type="text" data-k="WATCHDOG_URL" value="${esc(v.WATCHDOG_URL || '')}" placeholder="https://hc-ping.com/…"/></label>` : ''}
       ${cur && 'TRENDYOL_STATUS_DRY_RUN' in cur ? chk('TRENDYOL_STATUS_DRY_RUN', 'Trendyol "Yola çıktı / Teslim edildi" deneme modu (gerçekte göndermez)') : ''}
+      ${cur && 'KURYE_PLATFORM_DRY_RUN' in cur ? chk('KURYE_PLATFORM_DRY_RUN', '"Kurye teslim edince platformda da bildir" deneme modu (platforma göndermez, kayda yazar)') : ''}
     </div>
     <div class="actions" style="margin-top:8px"><button class="primary" data-act="saveSettings">Kaydet ve gönder</button></div>`;
 }
