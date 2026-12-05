@@ -682,6 +682,9 @@ function settingsBlock(i) {
       ${cur && 'WATCHDOG_URL' in cur ? `<label class="full">Bekçi adresi (healthchecks.io; boş = kapalı)<input type="text" data-k="WATCHDOG_URL" value="${esc(v.WATCHDOG_URL || '')}" placeholder="https://hc-ping.com/…"/></label>` : ''}
       ${cur && 'TRENDYOL_STATUS_DRY_RUN' in cur ? chk('TRENDYOL_STATUS_DRY_RUN', 'Trendyol "Yola çıktı / Teslim edildi" deneme modu (gerçekte göndermez)') : ''}
       ${cur && 'KURYE_PLATFORM_DRY_RUN' in cur ? chk('KURYE_PLATFORM_DRY_RUN', '"Kurye teslim edince platformda da bildir" deneme modu (platforma göndermez, kayda yazar)') : ''}
+      ${cur && 'YS_AUTO_ACCEPT' in cur ? chk('YS_AUTO_ACCEPT', 'Otomatik kabul (Yemeksepeti) — yöntem henüz yok: kabul etmez, kayda yazar + 60 sn "elle kabul edin" uyarısı') : ''}
+      ${cur && 'YS_AUTO_ACCEPT_DRY_RUN' in cur ? chk('YS_AUTO_ACCEPT_DRY_RUN', 'Yemeksepeti kuru deneme (gerçekte kabul etmez, uyarı çalmaz)') : ''}
+      ${cur && 'YS_RECORD_MODE' in cur ? chk('YS_RECORD_MODE', 'Yemeksepeti kayıt modu (alan / durum adları ve istek yolları kayda; müşteri bilgisi yok)') : ''}
     </div>
     <div class="actions" style="margin-top:8px"><button class="primary" data-act="saveSettings">Kaydet ve gönder</button></div>`;
 }
