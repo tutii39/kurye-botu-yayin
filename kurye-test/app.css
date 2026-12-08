@@ -298,3 +298,48 @@ button.tehlike { background: var(--kirmizi-dolgu); border-color: var(--kirmizi-d
 .titresimSeridi { position: fixed; top: 0; left: 0; right: 0; height: 10px; background: var(--kirmizi); z-index: 9999; opacity: 0; pointer-events: none; }
 .titresimSeridi.yanip { animation: titresim-yanip 1.8s linear; }
 @keyframes titresim-yanip { 0%, 30%, 60% { opacity: 1; } 15%, 45%, 100% { opacity: 0; } }
+
+/* Konum paylasimi rizasi (harita ilk surum, 03.12): teklif (30) ve tam ekran uyarilarin ALTINDA kalir */
+.katman.konumRiza { z-index: 25; gap: 12px; }
+.konumMetin { flex: 1 1 auto; display: flex; flex-direction: column; gap: 12px; }
+.konumMetin h1 { font-size: 26px; font-weight: 700; margin: 0; }
+.konumMetin .giris { font-size: 18px; margin: 0; }
+.konumMetin .madde { display: flex; flex-direction: column; gap: 2px; background: var(--yuzey); border: 1px solid var(--cizgi); border-radius: var(--kose-kucuk-kart); padding: 10px 12px; }
+.konumMetin .madde b { font-size: 15px; font-weight: 700; }
+.konumMetin .madde span { font-size: 16px; color: var(--ikinci); }
+.konumRiza .alt-k { flex: none; display: flex; flex-direction: column; gap: 10px; }
+.konumRiza .alt-k .btn { width: 100%; }
+#konumAyar h2 { margin-bottom: 0; }
+
+/* ---- Bas-konuş (03.12) ---- */
+.sesSerit { flex: none; margin: 0 14px 6px; }
+.sesSerit button, .sesSerit div { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px; border-radius: var(--kose-kucuk-kart); background: var(--yuzey); border: 1px solid var(--cizgi); color: var(--yazi); font-size: 16px; font-weight: 600; text-align: left; }
+.sesSerit .caliyor { border-color: var(--marka); color: var(--marka); }
+.sesSerit svg { width: 22px; height: 22px; flex: none; }
+.sesCubuk { flex: none; padding: 6px 14px 8px; background: var(--zemin); border-top: 1px solid var(--cizgi); display: flex; flex-direction: column; gap: 6px; }
+.sesSira { display: flex; gap: 10px; align-items: stretch; }
+.sesYan { position: relative; flex: none; width: 60px; min-height: 60px; border-radius: 30px; background: var(--yuzey); border: 1px solid var(--cizgi); color: var(--ikinci); display: flex; align-items: center; justify-content: center; }
+.sesYan svg { width: 26px; height: 26px; }
+.sesYan .rozet { position: absolute; top: 2px; right: 2px; }
+.sesBas { flex: 1; min-height: 60px; border-radius: 30px; background: var(--marka); color: #fff; font-size: 18px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 10px;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.sesBas svg { width: 28px; height: 28px; flex: none; }
+.sesBas.kayit { background: var(--kirmizi); transform: scale(1.03); }
+.sesBas.iptal { background: var(--ikinci); }
+.sesBas.pasif { background: var(--yuzey); color: var(--ikinci); border: 1px solid var(--cizgi); }
+.sesDurum { font-size: 15px; color: var(--ikinci); text-align: center; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 28px; }
+.sesDurum.hata { color: var(--kirmizi-yazi); font-weight: 600; }
+.sesDurum button { min-height: 40px; padding: 6px 14px; border-radius: 20px; border: 1px solid var(--cizgi); background: var(--yuzey); color: var(--yazi); font-weight: 600; }
+.sesAnahtar { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 12px; border-radius: var(--kose-kucuk-kart); border: 1px solid var(--cizgi); background: var(--zemin); color: var(--yazi); text-align: left; }
+.sesAnahtar .anahtar { flex: none; width: 46px; height: 28px; border-radius: 14px; background: var(--cizgi); position: relative; }
+.sesAnahtar .anahtar::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .15s; }
+.sesAnahtar[aria-checked="true"] .anahtar { background: var(--marka); }
+.sesAnahtar[aria-checked="true"] .anahtar::after { left: 21px; }
+.sesAnahtar small { display: block; color: var(--ikinci); font-size: 13px; }
+.sesListe { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
+.sesListe button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; border-radius: var(--kose-kucuk-kart); border: 1px solid var(--cizgi); background: var(--zemin); color: var(--yazi); text-align: left; font-size: 16px; }
+.sesListe button b { flex: 1; font-weight: 600; }
+.sesListe button small { color: var(--ikinci); font-size: 14px; }
+.sesListe button.yeni b::after { content: " •"; color: var(--marka); }
+.sesListe button.calan { border-color: var(--marka); color: var(--marka); }
+.sesListe .bos { color: var(--ikinci); text-align: center; padding: 14px 0; }

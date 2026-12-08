@@ -13,8 +13,8 @@
 <meta name="apple-mobile-web-app-title" content="Kurye TEST" />
 <title>JetTakip Kurye TEST</title>
 <script>try { var t = localStorage.getItem('jt_test_tema'); if (t === 'acik' || t === 'koyu') document.documentElement.dataset.tema = t; } catch (e) { /* yok */ }</script>
-<link rel="stylesheet" href="tasarim.css" />
-<link rel="stylesheet" href="app.css" />
+<link rel="stylesheet" href="tasarim.css?v=0.3.0-test" />
+<link rel="stylesheet" href="app.css?v=0.3.0-test" />
 </head>
 <body>
   <!-- Başlık: giriş, yönetici ve Hazırlık ekranında (kurye ana ekranında üst şerit var) -->
@@ -51,6 +51,8 @@
     <!-- Web uygulaması (iPhone): bildirim kapalıysa uyarı + "Bildirimleri aç" (izin sadece düğmeyle istenir) -->
     <div id="webBildirim" class="durumlar hidden"></div>
     <p id="anaMsg" class="mesaj hidden" role="status"></p>
+    <!-- Bas-konuş (03.12): gelen ses şeridi. Sadece merkez "ses" yeteneğini bildirirse ve vardiya açıkken -->
+    <div id="sesSerit" class="sesSerit hidden" role="status"></div>
     <section id="sGorev" class="panel" role="tabpanel" aria-label="Görevler">
       <div id="gorevUst"></div>
       <div id="benim"></div>
@@ -59,6 +61,17 @@
     <section id="sTelefon" class="panel hidden" role="tabpanel" aria-label="Telefon">
       <div id="telefonUst"></div>
     </section>
+    <!-- Bas-konuş: basılı tut – konuş – bırak (Görevler ekranında, vardiya açıkken) -->
+    <div id="sesCubuk" class="sesCubuk hidden">
+      <div id="sesDurum" class="sesDurum hidden" aria-live="polite"></div>
+      <div class="sesSira">
+        <button id="btnSesListe" class="sesYan" type="button" aria-label="Son sesler"><span class="rozet hidden" id="sesRozet"></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+        <button id="btnSesBas" class="sesBas" type="button" aria-label="Basılı tut, konuş">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          <span id="sesBasYazi">Basılı tut, konuş</span></button>
+      </div>
+    </div>
     <nav class="sekmeler" role="tablist">
       <button role="tab" data-sekme="gorev" aria-selected="true"><span class="rozet hidden" id="rozetGorev"></span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h11v10H3zM14 10h4l3 3v4h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/></svg>Görevler</button>
@@ -98,6 +111,8 @@
       <button id="btnTelefonSes" class="buyuk ikincil" data-android>Telefondaki seslerden seç</button>
       <button id="btnSesDene" class="buyuk ikincil" data-android>Sesi dene (kilitleyip)</button>
       <p id="sesMsg" class="mesaj hidden"></p>
+      <!-- Konum paylaşımı (harita ilk sürüm, 03.12): sadece kuryede ve merkez destekliyorsa; izni açma / geri alma -->
+      <div id="konumAyar" class="hidden"></div>
       <h2>Tema</h2>
       <p class="kucuk">Koyu: gece ve pil için · Açık: güneş altında</p>
       <div class="tema-secim"><button type="button" data-tema="koyu" aria-pressed="true">Koyu</button><button type="button" data-tema="acik" aria-pressed="false">Açık</button></div>
@@ -109,6 +124,36 @@
   <!-- Yeni sipariş teklifi (tam ekran): tek dokunuş = al + dükkâna varış süresi -->
   <div id="teklifEkran" class="katman teklif hidden" role="dialog" aria-modal="true" aria-label="Yeni sipariş teklifi">
     <div id="yeni"></div>
+  </div>
+
+  <!-- Konum paylaşımı rızası (harita ilk sürüm, 03.12): vardiya açılınca bir kez sorulur; teklif ve uyarı ekranları üstte kalır.
+       Metin js/cekirdek.js KONUM_RIZA_METNI'nden (taslak; hukukçu görmeden son değil). "Şimdi değil" diyen aynen çalışır. -->
+  <!-- Bas-konuş: son sesler (son 2 saat; dokununca yeniden dinler) -->
+  <div id="sesKutu" class="perde hidden" role="dialog" aria-modal="true" aria-labelledby="sesKutuBaslik">
+    <div class="perdeKutu">
+      <h2 id="sesKutuBaslik">Kanal — son sesler</h2>
+      <p>Vardiyadaki kuryeler ve yönetici. Sesler 2 saat sonra silinir.</p>
+      <button id="btnSesKendiliginden" class="sesAnahtar" type="button" role="switch" aria-checked="false"><span class="anahtar"></span><span><b>Kendiliğinden çalmasın</b><small>Gelen sesi ben dokununca çal (bu açılış için)</small></span></button>
+      <div id="sesListe" class="sesListe"></div>
+      <button id="btnSesKapat" class="btn ikincil" type="button">Kapat</button>
+    </div>
+  </div>
+  <!-- Bas-konuş: mikrofon izni öncesi tek cümlelik açıklama (ilk kullanım) -->
+  <div id="sesIzinKutu" class="perde hidden" role="dialog" aria-modal="true" aria-labelledby="sesIzinBaslik">
+    <div class="perdeKutu">
+      <h2 id="sesIzinBaslik">Konuşmak için mikrofon gerekir</h2>
+      <p>Telefon şimdi mikrofon izni soracak. Mikrofon sadece düğmeyi basılı tuttuğun sürece açılır.</p>
+      <button id="btnSesIzinTamam" class="btn ana" type="button">Devam</button>
+      <button id="btnSesIzinVazgec" class="bag" type="button">Şimdi değil</button>
+    </div>
+  </div>
+  <div id="konumEkran" class="katman konumRiza hidden" role="dialog" aria-modal="true" aria-labelledby="konumBaslik">
+    <div id="konumMetin" class="konumMetin"></div>
+    <p id="konumMsg" class="mesaj hidden" role="status"></p>
+    <div class="alt-k">
+      <button id="btnKonumKabul" class="btn ana" type="button">Kabul ediyorum</button>
+      <button id="btnKonumRed" class="btn ikincil" type="button">Şimdi değil</button>
+    </div>
   </div>
 
   <!-- "Teslim edemedim": neden seçimi (liste merkezden gelir; "Diğer"de açıklama zorunlu) -->
@@ -186,11 +231,11 @@
     </div>
   </div>
 
-  <script src="js/ayar.js"></script>
-  <script src="js/cekirdek.js"></script>
-  <script src="js/sihirbaz.js"></script>
-  <script src="js/hazirlik.js"></script>
-  <script src="js/ses.js"></script>
-  <script src="js/uygulama.js"></script>
+  <script src="js/ayar.js?v=0.3.0-test"></script>
+  <script src="js/cekirdek.js?v=0.3.0-test"></script>
+  <script src="js/sihirbaz.js?v=0.3.0-test"></script>
+  <script src="js/hazirlik.js?v=0.3.0-test"></script>
+  <script src="js/ses.js?v=0.3.0-test"></script>
+  <script src="js/uygulama.js?v=0.3.0-test"></script>
 </body>
 </html>

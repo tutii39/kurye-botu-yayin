@@ -320,6 +320,7 @@
     if (k.bekleyen) cevrimdisi = cevrimdisi || false;
     if (oncekiCevrimdisi && !cevrimdisi) { internetGeldi = Date.now(); setTimeout(durumCiz, 4200); }
     if (ozet && !cevrimdisi) { yerelSinyalAyarla(Boolean(ozet.mesaide)); sinyal(false); }
+    konumTazele(false); // beklenmez: rıza durumu ayrı okunur (en çok 5 dk'da bir; vardiya değişince hemen)
     await iptalGordumGonder();
     ciz();
     acilacakUygula();
@@ -356,6 +357,255 @@
       const p = acik ? H.sinyalBaslat({ merkez: AYAR.merkez, anahtar: AYAR.anahtar, cihaz: anahtar }) : H.sinyalDurdur();
       Promise.resolve(p).catch(() => { yerelSinyal = null; });
     } catch (e) { yerelSinyal = null; /* tarayıcıda eklenti yok */ }
+  }
+
+  // ------------------------------------------------------------------ konum paylaşımı (harita ilk sürüm, 03.12)
+  // Rıza + açık vardiya + uygulama ekranda iken ~30 sn'de bir "son görülen konum" (defter_konum). iPhone web ve Android
+  // aynı kod (navigator.geolocation; Android arka planı ve iz ikinci sürümde). Merkezde harita yoksa hiçbir şey sorulmaz /
+  // gönderilmez. Rızasız kurye aynen çalışır. Mantık cekirdek.js konumYoneticisi'nde; burada sadece ekran ve telefon konumu.
+  function konumHafif() {
+    return new Promise((coz) => {
+      if (!navigator.geolocation) return coz({ hata: 'yok' });
+      navigator.geolocation.getCurrentPosition((p) => coz(p.coords), (e) => coz({ hata: e && e.code === 1 ? 'izin' : e && e.code === 3 ? 'zaman' : 'yok' }),
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 20000 });
+    });
+  }
+  const konumY = C.konumYoneticisi({ rpc: (fn, args) => rpc(fn, { ...args, p_anahtar: anahtar }), konumAl: konumHafif });
+  const KONUM_ENGEL = ['teklifEkran', 'iptalEkran', 'varisKutu', 'bitirKutu', 'nedenKutu', 'posKutu', 'nakitKutu']; // bunlar açıkken rıza ekranı kendiliğinden açılmaz
+  const konumKurye = () => Boolean(anahtar) && rol === 'kurye' && Boolean(ozet);
+  async function konumTazele(zorla) {
+    if (!konumKurye() || cevrimdisi) return;
+    await konumY.tazele({ mesaide: Boolean(ozet && ozet.mesaide), zorla, yetenek: C.yetenekVar(ozet, 'konum') }); // bayrak yoksa merkeze sorulmaz
+    konumCiz();
+  }
+  function konumCiz() {
+    const mesaide = Boolean(ozet && ozet.mesaide);
+    const o = konumKurye() ? konumY.ozet({ mesaide }) : { goster: false };
+    const kutu = $('konumAyar');
+    kutu.classList.toggle('hidden', !o.goster);
+    if (o.goster) {
+      yaz(kutu, `<h2>Konum paylaşımı</h2><div class="item ${o.kod === 'acik' ? 'ok' : o.kod === 'izin' ? 'err' : 'warn'}" data-konum-durum="${o.kod}"><div class="t">${esc(o.baslik)}</div>
+        <div class="d">${esc(o.metin)}</div>${o.dugme ? `<div class="row"><button type="button" data-konum="${o.dugme}">${o.dugme === 'ac' ? 'Konum paylaşımını aç' : 'Konum iznini geri al'}</button></div>` : ''}</div>`);
+    }
+    const ekran = $('konumEkran');
+    if (!konumKurye()) { ekran.classList.add('hidden'); return; }
+    // Kendiliğinden sadece boştayken açılır: elinde paket varken ya da başka bir ekran / soru açıkken araya girmez
+    if (ekran.classList.contains('hidden') && konumY.sorulsunMu({ mesaide }) && !(liste.benim || []).length && KONUM_ENGEL.every((k) => $(k).classList.contains('hidden'))) konumEkranAc();
+  }
+  function konumEkranAc() {
+    const M = C.KONUM_RIZA_METNI;
+    $('konumMetin').innerHTML = `<h1 id="konumBaslik">${esc(M.baslik)}</h1><p class="giris">${esc(M.giris)}</p>`
+      + M.maddeler.map(([b, t]) => `<div class="madde"><b>${esc(b)}</b><span>${esc(t)}</span></div>`).join('') + `<p class="kucuk">${esc(M.sorumlu)}</p>`;
+    $('btnKonumKabul').textContent = M.kabul;
+    $('btnKonumRed').textContent = M.red;
+    $('konumMsg').classList.add('hidden');
+    konumY.soruldu(); // bu açılışta bir daha kendiliğinden açılmaz (Telefon sekmesinden her zaman açılır)
+    $('konumEkran').classList.remove('hidden');
+    $('konumEkran').scrollTop = 0;
+  }
+  async function konumCevap(riza) {
+    const b1 = $('btnKonumKabul'), b2 = $('btnKonumRed');
+    b1.disabled = b2.disabled = true;
+    const r = await konumY.rizaYaz(riza);
+    b1.disabled = b2.disabled = false;
+    if (!r.ok && riza) {
+      mesaj(false, r.hata === 'cevrimdisi' ? 'İnternet yok — kaydedilemedi, tekrar dene.' : r.hata === 'eski_metin' ? 'Bu metin güncel değil; uygulamanın yeni sürümü gerekiyor.' : 'Kaydedilemedi, tekrar dene.', 'konumMsg');
+      return;
+    }
+    $('konumEkran').classList.add('hidden'); // "Şimdi değil" internet yokken de kapanır (bu açılışta bir daha sorulmaz)
+    if (riza) { mesaj(true, 'Konum paylaşımı açıldı.'); konumTik(); } // ilk konum: telefonun kendi izin sorusu şimdi çıkar
+    else mesaj(true, 'Konum paylaşılmıyor. İstersen Telefon sekmesinden açabilirsin.');
+    konumCiz();
+  }
+  async function konumGeriAl() {
+    if (!confirm('Konum izni geri alınsın mı? Son konumun hemen silinir, haritada görünmezsin. Çalışmana engel değil.')) return;
+    const r = await konumY.rizaYaz(false);
+    if (!r.ok) mesaj(false, r.hata === 'cevrimdisi' ? 'İnternet yok — geri alınamadı, tekrar dene.' : 'Geri alınamadı, tekrar dene.');
+    else mesaj(true, 'Konum izni geri alındı.');
+    konumCiz();
+  }
+  async function konumTik() {
+    if (!konumKurye()) return;
+    const s = await konumY.tik({ mesaide: Boolean(ozet && ozet.mesaide), gorunur: !document.hidden });
+    if (s !== 'bekle') konumCiz();
+  }
+
+  // ------------------------------------------------------------------ bas-konuş (03.12; docs/plan/BAS-KONUS-PLANI.md)
+  // Kısa sesli mesaj: basılı tut – konuş – bırak; diğerlerinde birkaç saniye içinde sırayla çalar. Sadece merkez "ses"
+  // yeteneğini bildirirse (ozet.varis_ayar.yetenek.ses) ve vardiya açıkken görünür / yoklar: bugünkü canlı merkezde hiçbir
+  // şey görünmez, hiçbir istek gitmez. Mantık cekirdek.js sesYoneticisi'nde; burada mikrofon, hoparlör ve ekran.
+  // Ses, zil sesinin açtığı ses motorundan çalınır (js/ses.js cal): Android uygulamasında da aynı yol.
+  const sesKurye = () => Boolean(anahtar) && rol === 'kurye' && Boolean(ozet);
+  const sesYetenek = () => sesKurye() && C.yetenekVar(ozet, 'ses');
+  const sesMotor = () => window.JTSes || null;
+  const SES_ENGEL = ['teklifEkran', 'iptalEkran']; // bunlar açıkken (zil çalarken) gelen ses kendiliğinden başlamaz
+  const sesY = C.sesYoneticisi({
+    rpc: (fn, args) => rpc(fn, { ...args, p_anahtar: anahtar }),
+    cal: (m) => { const S = sesMotor(); return S ? S.cal(m.bayt, m.tur) : Promise.resolve('calinamadi'); },
+    durdur: () => { const S = sesMotor(); if (S) S.calDurdur(); },
+    degisti: () => sesCiz(),
+  });
+  let sesKayit = null;     // basılı tutma sürerken: { hazir, basY, yukari, bas, akis, kaydedici, parcalar, bitti }
+  let sesKayitYazi = null; // düğmenin üstündeki geçici yazı (kayıt sayacı / "Bırak: iptal")
+  const sesMikVar = () => Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  async function sesTik() {
+    if (!anahtar || rol !== 'kurye') return;
+    await sesY.yokla({ yetenek: sesYetenek(), mesaide: Boolean(ozet && ozet.mesaide), gorunur: !document.hidden && !cevrimdisi,
+      sessiz: SES_ENGEL.some((k) => !$(k).classList.contains('hidden')) });
+  }
+  const SES_IKON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10zM17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11"/></svg>';
+  function sesCiz() {
+    const g = sesY.gorunum();
+    const goster = sesYetenek() && g.acik;
+    const cubuk = $('sesCubuk'), serit = $('sesSerit');
+    cubuk.classList.toggle('hidden', !goster || sekme !== 'gorev');
+    serit.classList.toggle('hidden', !goster || !g.serit);
+    if (!goster) { $('sesKutu').classList.add('hidden'); $('sesIzinKutu').classList.add('hidden'); return; }
+    if (g.serit) {
+      yaz(serit, g.serit.kod === 'caliyor' ? `<div class="caliyor" data-ses-serit="caliyor">${SES_IKON}<span>${esc(g.serit.metin)}</span></div>`
+        : `<button type="button" data-ses-dinle="${g.serit.id}" data-ses-serit="bekliyor">${SES_IKON}<span>${esc(g.serit.metin)}</span></button>`);
+    }
+    // düğme + durum satırı
+    const b = $('btnSesBas'), d = $('sesDurum');
+    const kayitta = Boolean(sesKayit);
+    b.classList.toggle('kayit', kayitta && !(sesKayit.yukari >= C.SES_AYAR.iptalPx));
+    b.classList.toggle('iptal', kayitta && sesKayit.yukari >= C.SES_AYAR.iptalPx);
+    b.classList.toggle('pasif', !kayitta && !sesMikVar());
+    $('sesBasYazi').textContent = kayitta ? (sesKayitYazi || 'Hazırlanıyor…') : !sesMikVar() ? 'Bu telefonda ses kaydı yok' : yerel.al('jt_ses_mik') === 'red' ? 'Mikrofon izni yok — dokun' : 'Basılı tut, konuş';
+    let dh = '', hata = false;
+    if (kayitta) dh = sesKayit.yukari >= C.SES_AYAR.iptalPx ? 'Bırakırsan iptal olur' : 'Bırak: gönder · Yukarı kaydır: iptal';
+    else if (g.gonderiyor) dh = 'Gönderiliyor…';
+    else if (g.tekrar) { hata = true; dh = `<span>${esc((g.sonGonderim && g.sonGonderim.metin) || 'Gönderilemedi')}</span><button type="button" data-ses="tekrar">Tekrar dene</button><button type="button" data-ses="vazgec" aria-label="Vazgeç">Sil</button>`; }
+    else if (g.sonGonderim && !g.sonGonderim.ok) { hata = true; dh = esc(g.sonGonderim.metin); }
+    d.classList.toggle('hidden', !dh);
+    d.classList.toggle('hata', hata);
+    yaz(d, dh);
+    const r = $('sesRozet');
+    r.classList.toggle('hidden', !g.dinlenmemis);
+    r.textContent = g.dinlenmemis ? String(g.dinlenmemis) : '';
+    // son sesler listesi (açıksa)
+    if (!$('sesKutu').classList.contains('hidden')) {
+      $('btnSesKendiliginden').setAttribute('aria-checked', String(!g.kendiliginden));
+      const saat = (z) => { const t = new Date(z); return Number.isNaN(t.getTime()) ? '' : `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
+      yaz($('sesListe'), g.mesajlar.length ? g.mesajlar.map((m) => `<button type="button" data-ses-dinle="${m.id}" class="${m.id === g.calan ? 'calan' : !m.dinlendi ? 'yeni' : ''}">${SES_IKON}<b>${esc(m.benim ? 'Ben' : m.ad)}</b><small>${saat(m.zaman)} · ${C.sesSaniye(m.sure_ms)}</small></button>`).join('')
+        : '<div class="bos">Son 2 saatte ses yok.</div>');
+    }
+  }
+  function sesMikKapat(k) {
+    try { if (k.akis) k.akis.getTracks().forEach((t) => t.stop()); } catch (e) { /* yok */ }
+    const S = sesMotor();
+    if (S) S.kayitModu(false);
+    sesY.kayitBitti();
+  }
+  // Basış: mikrofon açılır (izin ilk seferde telefonun kendi sorusuyla), kayıt başlar. Parmak kalkmadan önce mikrofon
+  // hazır olmadıysa kayıt hiç başlamaz ("Basılı tutup konuş").
+  async function sesBasla(e) {
+    if (sesKayit || !sesYetenek()) return;
+    const S = sesMotor();
+    if (S) S.ac(); // ses motoru: bu dokunuş, sonradan gelen seslerin kendiliğinden çalabilmesini de sağlar
+    if (!sesMikVar()) { mesaj(false, 'Bu telefonda ses kaydı desteklenmiyor. Gelen sesleri dinleyebilirsin.'); return; }
+    if (!yerel.al('jt_ses_mik')) { $('sesIzinKutu').classList.remove('hidden'); return; } // ilk kullanım: önce açıklama
+    const k = { hazir: false, basY: e && e.clientY != null ? e.clientY : 0, yukari: 0, bas: 0, akis: null, kaydedici: null, parcalar: [], bitti: false };
+    sesKayit = k;
+    sesKayitYazi = null;
+    sesY.kayitBasladi(); // çalan ses kesilir (kayıt bitince baştan çalar)
+    if (S) S.kayitModu(true);
+    sesCiz();
+    try {
+      k.akis = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (hata) {
+      const red = hata && (hata.name === 'NotAllowedError' || hata.name === 'SecurityError');
+      if (red) yerel.yaz('jt_ses_mik', 'red');
+      if (sesKayit === k) sesKayit = null;
+      sesMikKapat(k);
+      mesaj(false, red ? 'Mikrofon izni yok. Telefonun ayarlarından JT Kurye için mikrofonu aç. Gelen sesleri dinlemeye devam edersin.' : 'Mikrofon açılamadı, tekrar dene.');
+      sesCiz();
+      return;
+    }
+    yerel.yaz('jt_ses_mik', 'var');
+    if (k.bitti || sesKayit !== k) { sesMikKapat(k); sesCiz(); return; } // mikrofon hazır olmadan parmak kalktı
+    try {
+      const bicim = C.sesBicimSec((t) => window.MediaRecorder.isTypeSupported(t));
+      k.kaydedici = new window.MediaRecorder(k.akis, { ...(bicim ? { mimeType: bicim } : {}), audioBitsPerSecond: C.SES_AYAR.bitHizi });
+      k.kaydedici.ondataavailable = (o) => { if (o.data && o.data.size) k.parcalar.push(o.data); };
+      k.kaydedici.start();
+    } catch (hata) {
+      sesKayit = null;
+      sesMikKapat(k);
+      mesaj(false, 'Ses kaydı başlatılamadı.');
+      sesCiz();
+      return;
+    }
+    k.hazir = true;
+    k.bas = Date.now();
+    try { if (navigator.vibrate) navigator.vibrate(30); } catch (hata) { /* yok */ }
+    sesKayitTik();
+  }
+  function sesKayitTik() {
+    const k = sesKayit;
+    if (!k || !k.hazir) return;
+    const sure = Date.now() - k.bas;
+    if (sure >= C.SES_AYAR.enUzunMs) return sesBitir('sure'); // 30 sn: kendiliğinden biter ve gönderir
+    sesKayitYazi = k.yukari >= C.SES_AYAR.iptalPx ? 'Bırak: iptal' : C.sesSayac(sure);
+    sesCiz();
+  }
+  function sesKaydir(e) {
+    if (!sesKayit || !e || e.clientY == null) return;
+    const y = Math.max(0, sesKayit.basY - e.clientY);
+    const once = sesKayit.yukari >= C.SES_AYAR.iptalPx;
+    sesKayit.yukari = y;
+    if (once !== (y >= C.SES_AYAR.iptalPx)) sesKayitTik();
+  }
+  // neden: 'birak' (parmak kalktı / uygulama arkaya gitti) | 'sure' (30 sn doldu) | 'iptal'
+  function sesBitir(neden) {
+    const k = sesKayit;
+    if (!k) return;
+    sesKayit = null;
+    k.bitti = true;
+    if (!k.hazir) { mesaj(false, 'Basılı tutup konuş.'); sesCiz(); return; } // mikrofon gelince sesBasla kendisi kapatır
+    const sure = Date.now() - k.bas;
+    const karar = neden === 'iptal' ? 'iptal' : neden === 'sure' ? 'gonder' : C.sesBirak({ sureMs: sure, yukariPx: k.yukari });
+    let bir = false;
+    const bitti = async () => {
+      if (bir) return;
+      bir = true;
+      sesMikKapat(k);
+      if (karar === 'iptal') { mesaj(true, 'İptal edildi, gönderilmedi.'); sesCiz(); return; }
+      if (karar === 'kisa') { mesaj(false, 'Basılı tutup konuş.'); sesCiz(); return; }
+      try {
+        const kayit = new Blob(k.parcalar, { type: (k.kaydedici && k.kaydedici.mimeType) || (k.parcalar[0] && k.parcalar[0].type) || '' });
+        const r = await sesY.gonder({ bayt: new Uint8Array(await kayit.arrayBuffer()), tur: kayit.type, sure_ms: Math.min(sure, C.SES_AYAR.enUzunMs) });
+        if (r.ok) sesTik();
+      } catch (hata) {
+        mesaj(false, 'Kayıt okunamadı, tekrar dene.');
+      }
+      sesCiz();
+    };
+    k.kaydedici.onstop = bitti;
+    try { k.kaydedici.stop(); } catch (hata) { bitti(); }
+    setTimeout(bitti, 1500); // "durdu" haberi gelmezse mikrofon açık kalmasın
+    sesCiz();
+  }
+  async function sesIzinDevam() {
+    $('sesIzinKutu').classList.add('hidden');
+    try {
+      const akis = await navigator.mediaDevices.getUserMedia({ audio: true }); // telefonun izin sorusu burada çıkar
+      akis.getTracks().forEach((t) => t.stop());
+      yerel.yaz('jt_ses_mik', 'var');
+      mesaj(true, 'Mikrofon hazır. Konuşmak için düğmeyi basılı tut.');
+    } catch (hata) {
+      yerel.yaz('jt_ses_mik', 'red');
+      mesaj(false, 'Mikrofon izni verilmedi. Gelen sesleri dinlemeye devam edersin; konuşmak için telefonun ayarlarından mikrofonu aç.');
+    }
+    const S = sesMotor();
+    if (S) S.kayitModu(false);
+    sesCiz();
+  }
+  function sesListeAc() { $('sesKutu').classList.remove('hidden'); sesCiz(); }
+  function sesDinle(id) {
+    const S = sesMotor();
+    if (S) S.ac();
+    if (!sesY.dinle(id)) mesaj(false, 'Bu ses artık yok (2 saat doldu).');
   }
 
   // ------------------------------------------------------------------ tam ekran uyarı (sesli; GÖRDÜM'e kadar)
@@ -538,6 +788,7 @@
     if (sekme === 'bugun') { bugunCiz(); seritSigdir(); }
     iptalCiz();
     varisBekleyeniAc();
+    sesCiz();
   }
 
   // Durum şeritleri: internet yok / gönderiliyor / kilit / fiş / nakit / paket sınırı; internet gelince 4 sn yeşil "İnternet geldi"
@@ -813,6 +1064,7 @@
     document.querySelectorAll('.sekmeler [data-sekme]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.sekme === ad)));
     if (ad === 'bugun') { bugunCiz(); seritSigdir(); }
     if (ad === 'telefon' && window.JTHazirlik) window.JTHazirlik.yenile();
+    sesCiz(); // bas-konuş düğmesi sadece Görevler ekranında
   }
   function temaSec(t) {
     document.documentElement.dataset.tema = t === 'acik' ? 'acik' : 'koyu';
@@ -1200,7 +1452,9 @@
     if (tur === 'teslim') {
       args.p_tur = 'teslim';
       args.p_istemci_zamani = new Date().toISOString();
-      const k = await konum(); // sadece uygulama açıkken, teslim anında (adres sözlüğü için)
+      // sadece uygulama açıkken, teslim anında (adres sözlüğü için). 03.12: merkezde konum rızası varsa (harita) sadece
+      // rızası olan kuryede alınır (K-12; merkez de yazmaz). Merkezde harita yoksa bugünkü gibi.
+      const k = C.teslimKonumuAlinsin(konumY.destek() ? konumY.durum() : null) ? await konum() : null;
       if (k) Object.assign(args, { p_lat: k.latitude, p_lng: k.longitude, p_dogruluk: k.accuracy });
     }
     kuyruk.ekle({ eylem: C.eylemKimligi(), fn, args, siparis: id, tur });
@@ -1285,7 +1539,11 @@
     gonderilecek.clear();
     kapatilan.clear();
     $('iptalEkran').classList.add('hidden');
-    for (const k of ['teklifEkran', 'varisKutu', 'bitirKutu', 'nedenKutu', 'posKutu']) $(k).classList.add('hidden');
+    for (const k of ['teklifEkran', 'varisKutu', 'bitirKutu', 'nedenKutu', 'posKutu', 'konumEkran', 'konumAyar']) $(k).classList.add('hidden');
+    konumY.sifirla();
+    if (sesKayit) sesBitir('iptal');
+    sesY.sifirla();
+    sesCiz();
     posSoru = null;
     gecilen.clear();
     secili = null;
@@ -1321,6 +1579,22 @@
   $('btnNedenGonder').onclick = nedenGonder;
   $('btnNedenVazgec').onclick = nedenKapat;
   tutBagla($('btnIptalGordum'), iptalGordum);
+  $('btnKonumKabul').onclick = () => konumCevap(true);
+  $('btnKonumRed').onclick = () => konumCevap(false);
+  // bas-konuş: basılı tut – konuş – bırak
+  {
+    const b = $('btnSesBas');
+    b.addEventListener('pointerdown', (e) => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (hata) { /* yok */ } sesBasla(e); });
+    b.addEventListener('pointermove', sesKaydir);
+    b.addEventListener('pointerup', (e) => { sesKaydir(e); sesBitir('birak'); });
+    b.addEventListener('pointercancel', () => sesBitir('birak'));
+    b.addEventListener('contextmenu', (e) => e.preventDefault()); // uzun basışta tarayıcı menüsü açılmasın
+    $('btnSesListe').onclick = sesListeAc;
+    $('btnSesKapat').onclick = () => $('sesKutu').classList.add('hidden');
+    $('btnSesKendiliginden').onclick = () => sesY.kendiligindenAyarla(!sesY.gorunum().kendiliginden);
+    $('btnSesIzinTamam').onclick = sesIzinDevam;
+    $('btnSesIzinVazgec').onclick = () => $('sesIzinKutu').classList.add('hidden');
+  }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
@@ -1340,8 +1614,13 @@
     else if (v.posSor) { const s = (liste.benim || []).find((x) => x.id === v.posSor); if (s) posSoruAc(s); }
     else if (v.nakitSerit) nakitSeritTik(v.nakitSerit);
     else if (v.nakitSor) { const s = (liste.benim || []).find((x) => x.id === v.nakitSor); if (s) nakitSoruAc(s); }
+    else if (v.sesDinle) sesDinle(v.sesDinle);
+    else if (v.ses === 'tekrar') sesY.tekrarDene();
+    else if (v.ses === 'vazgec') sesY.vazgec();
     else if (v.tema) temaSec(v.tema);
     else if (v.webBildirimAc) webBildirimAc();
+    else if (v.konum === 'ac') konumEkranAc();
+    else if (v.konum === 'geri') konumGeriAl();
     else if (v.islem && v.islem !== 'bekliyor') islem(v.islem, v.siparis);
   });
   window.addEventListener('online', () => yenile());
@@ -1351,6 +1630,10 @@
   // Ekran açılınca / uygulama öne gelince hemen (Android'de ekran kapanınca sayaçlar durur; 07.11 masa başı bulgu 5)
   for (const ad of ['resume', 'focus', 'pageshow']) (ad === 'resume' ? document : window).addEventListener(ad, () => { varislariGuncelle(); if (anahtar) yenile(); });
   setInterval(() => sinyal(false), 10000); // en çok 60 sn'de bir gider (sinyal kendisi sayar)
+  setInterval(sesTik, 1000); // bas-konuş: yetenek + vardiya + ekran açıkken en çok 3,5 sn'de bir yoklar (yönetici kendisi sayar)
+  setInterval(sesKayitTik, 250); // kayıt sayacı ve 30 sn sınırı
+  document.addEventListener('visibilitychange', () => { if (document.hidden && sesKayit) sesBitir('birak'); }); // arkaya gidince o ana kadarki gider
+  setInterval(konumTik, 5000); // konum: rıza + vardiya + ekran açıkken en çok 30 sn'de bir gider (yönetici kendisi sayar)
 
   if (!AYAR.merkez) {
     goster('ekGiris');
@@ -1367,5 +1650,10 @@
     if (baskaMerkezKaydi) mesaj(false, 'Bu tarayıcıda başka bir JetTakip merkezinin kaydı var. Burada kodla giriş yaparsanız o kayıt bu tarayıcıdan kalkar.', 'girisMsg');
   }
   temaDugmeleri();
-  window.JTUygulama = { yenile, kuyruk, panelAdresi, bildirimdenAcildiMi, sekmeSec, webBildirimAc, webBildirimTazele, webDurumu: () => webDurum };
+  window.JTUygulama = { yenile, kuyruk, panelAdresi, bildirimdenAcildiMi, sekmeSec, webBildirimAc, webBildirimTazele, webDurumu: () => webDurum,
+    // konum (03.12): sanal deneme / testler için durum ve elle tetikleme
+    konum: { durum: () => ({ okundu: konumY.destek() !== null, destek: konumY.destek(), riza: Boolean(konumY.durum() && konumY.durum().riza), sonSonuc: konumY.sonSonuc(),
+      sorulacak: konumKurye() && konumY.sorulsunMu({ mesaide: Boolean(ozet && ozet.mesaide) }) }), tik: konumTik, tazele: () => konumTazele(true) },
+    // bas-konuş (03.12): sanal deneme / testler için
+    ses: { durum: () => ({ yetenek: sesYetenek(), ...sesY.gorunum(), motor: sesMotor() ? { ...sesMotor().durum } : null }), tik: sesTik, gonder: (k) => sesY.gonder(k), dinle: sesDinle } };
 })();

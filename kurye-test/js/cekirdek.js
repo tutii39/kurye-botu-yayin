@@ -630,7 +630,397 @@
     return bas != null && simdi - bas < sinir;
   }
 
+  // ------------------------------------------------------------------ konum paylaşımı (harita ilk sürüm, 03.12)
+  // Karar (03.12): "uygulama açıkken son görülen konum", 30 sn'de bir; haritayı sadece yönetici görür. iPhone web ve Android
+  // AYNI kod (Android arka planı ve iz ikinci sürümde). Merkez: docs/kurye-app/harita-taslak/03_riza_konum.sql
+  // (defter_konum_durum / defter_konum_riza / defter_konum). Merkezde bu fonksiyonlar yoksa (bugünkü canlı) hiçbir şey
+  // sorulmaz, hiçbir şey gönderilmez. Rıza vermeyen kurye aynen çalışır (K-6); konum telefonda saklanmaz, kuyruğa girmez.
+  const KONUM_ARALIK_SN = 30;          // merkez başka değer söylemezse
+  const KONUM_DURUM_MS = 5 * 60 * 1000; // rıza durumu en çok bu sıklıkta yeniden okunur
+  const KONUM_YOK_MS = 10 * 60 * 1000;  // merkezde yoksa / telefon izni yoksa bu kadar sonra yeniden denenir
+  // Rıza ekranı metni. TASLAK: hukukçu görmeden son değil (docs/kurye-app/AYDINLATMA-METNI-TASLAK.md). Metin değişirse
+  // merkezde sürüm artırılır (defter_admin_konum_riza_surum) ve buradaki surum da artar: herkese yeniden sorulur.
+  const KONUM_RIZA_METNI = {
+    surum: 1,
+    baslik: 'Konum paylaşımı',
+    giris: 'Vardiyadayken konumunu kurye şirketinin yöneticisiyle paylaşmak için iznini istiyoruz.',
+    maddeler: [
+      ['Ne zaman', 'Sadece vardiyan açıkken ve uygulama ekranda açıkken, yaklaşık 30 saniyede bir. Vardiyayı bitirince ya da uygulamayı kapatınca gönderim durur.'],
+      ['Ne için', 'Yöneticinin haritada "kim nerede" görebilmesi ve siparişleri sana daha uygun verebilmesi için.'],
+      ['Kim görür', 'Sadece kurye şirketinin yöneticileri. İşletmeler, müşteriler ve diğer kuryeler konumunu görmez.'],
+      ['Ne saklanır', 'Yalnızca son görülen konumun ve saati; yenisi gelince eskisinin üzerine yazılır. Vardiyayı bitirince silinir. Teslim ettiğin andaki konumun siparişin kaydına yazılır, o kaydın süresi dolunca kendiliğinden silinir.'],
+      ['İzin vermezsen', 'Çalışmaya aynen devam edersin; sadece haritada görünmezsin ve teslim anındaki konumun da kaydedilmez.'],
+      ['Geri almak', 'İstediğin zaman Telefon sekmesinden izni geri alabilirsin; son konumun hemen silinir.'],
+    ],
+    sorumlu: 'Veri sorumlusu: JetPacket. Aydınlatma metninin tamamını yöneticinden isteyebilirsin.',
+    kabul: 'Kabul ediyorum',
+    red: 'Şimdi değil',
+  };
+
+  /** Rıza ekranı kendiliğinden açılsın mı? d: defter_konum_durum cevabı. Hiç sorulmadıysa ya da metin sürümü arttıysa. */
+  function konumRizaSorulsun(d, { mesaide = false, buOturumdaSoruldu = false } = {}) {
+    if (!d || d.riza || !mesaide || buOturumdaSoruldu) return false;
+    if (Number(d.gecerli_surum) > KONUM_RIZA_METNI.surum) return false; // bu uygulamadaki metin eski: merkez kabul etmez → sorma (uygulama güncellenince sorulur)
+    if (!d.soruldu) return true;
+    return d.riza_surum != null && Number(d.riza_surum) < Number(d.gecerli_surum || 1);
+  }
+  /** Şimdi konum gönderilsin mi? Rıza + açık vardiya + uygulama ekranda + aralık dolmuş. */
+  function konumGonderilsin({ riza, mesaide, gorunur, sonGonderim = 0, simdi = Date.now(), aralikSn = KONUM_ARALIK_SN } = {}) {
+    if (!riza || !mesaide || !gorunur) return false;
+    const aralik = Math.max(10, Number(aralikSn) || KONUM_ARALIK_SN) * 1000;
+    return simdi - sonGonderim >= aralik - 1000;
+  }
+  /** "Teslim ettim"de konum alınsın mı? Merkezde harita yoksa (durum null) bugünkü gibi alınır; varsa sadece rızalıysa. */
+  const teslimKonumuAlinsin = (d) => !d || d.riza === true;
+
+  /**
+   * Konum paylaşımı yöneticisi (arayüzden bağımsız). rpc(fn, args): cihaz anahtarını kendisi ekleyen çağrı.
+   * konumAl(): Promise<{ latitude, longitude, accuracy } | { hata: 'izin' | 'yok' | 'zaman' }>.
+   * Durum: destek null (henüz bilinmiyor) | true | false (merkezde harita yok).
+   * Yetenek bayrağı (04.12): tazele({ yetenek }) — merkez kurye özetinde "konum" yeteneğini bildirmiyorsa (bugünkü canlı)
+   * rıza durumu HİÇ sorulmaz (eskiden olmayan fonksiyon 10 dk'da bir çağrılıyor, merkez kaydında hata satırı kalıyordu).
+   */
+  function konumYoneticisi({ rpc, konumAl, simdi = () => Date.now() }) {
+    let durum = null, destek = null, sonOkuma = 0, sonGonderim = 0, izinHata = null, izinHataZamani = 0, sonSonuc = null, soruldu = false, mesgul = false, sonMesaide = null;
+
+    async function tazele({ mesaide = false, zorla = false, yetenek = false } = {}) {
+      if (!yetenek) { // merkezde harita yok (ya da yönetici kapattı): istek yok, satır yok, konum yok
+        durum = null; destek = false; sonOkuma = 0; sonGonderim = 0; sonSonuc = null; izinHata = null; sonMesaide = Boolean(mesaide);
+        return null;
+      }
+      const t = simdi();
+      const vardiyaDegisti = sonMesaide !== null && sonMesaide !== Boolean(mesaide);
+      sonMesaide = Boolean(mesaide);
+      if (!zorla && !vardiyaDegisti && sonOkuma && t - sonOkuma < (destek === false ? KONUM_YOK_MS : KONUM_DURUM_MS)) return durum;
+      try {
+        durum = await rpc('defter_konum_durum', {});
+        destek = Boolean(durum);
+        sonOkuma = t;
+      } catch (e) {
+        if (e && e.cevrimdisi) return durum; // internet yok: eldeki durum kalır, sonra yeniden denenir
+        durum = null; destek = false; sonOkuma = t; // merkezde harita yok (ya da cihaz kapalı): sorma, gönderme
+      }
+      return durum;
+    }
+    /** Rıza ver (true) / geri al ya da "şimdi değil" (false). Döner: { ok, riza, hata } */
+    async function rizaYaz(riza) {
+      soruldu = true;
+      try {
+        const r = await rpc('defter_konum_riza', { p_riza: Boolean(riza), p_surum: KONUM_RIZA_METNI.surum });
+        if (r && r.sonuc === 'eski_metin') return { ok: false, riza: Boolean(r.riza), hata: 'eski_metin' };
+        durum = { ...(durum || {}), riza: Boolean(r && r.riza), soruldu: true, riza_surum: r && r.riza ? KONUM_RIZA_METNI.surum : null };
+        if (!durum.riza) { sonGonderim = 0; sonSonuc = null; }
+        izinHata = null;
+        return { ok: true, riza: durum.riza };
+      } catch (e) {
+        return { ok: false, riza: Boolean(durum && durum.riza), hata: e && e.cevrimdisi ? 'cevrimdisi' : 'hata' };
+      }
+    }
+    /** Zamanlayıcıdan çağrılır. Döner: 'bekle' | 'yazildi' | 'izin' | 'konum_yok' | 'cevrimdisi' | merkezin sonucu */
+    async function tik({ mesaide = false, gorunur = true } = {}) {
+      if (mesgul || !destek || !durum) return 'bekle';
+      const t = simdi();
+      if (izinHata && t - izinHataZamani < KONUM_YOK_MS) return 'bekle'; // telefon izni yok: ısrar etme
+      if (!konumGonderilsin({ riza: durum.riza, mesaide, gorunur, sonGonderim, simdi: t, aralikSn: durum.aralik_sn })) return 'bekle';
+      mesgul = true;
+      sonGonderim = t;
+      try {
+        const k = await konumAl();
+        if (!k || k.hata) {
+          if (k && k.hata === 'izin') { izinHata = 'izin'; izinHataZamani = t; return 'izin'; }
+          return 'konum_yok';
+        }
+        izinHata = null;
+        const r = await rpc('defter_konum', { p_lat: k.latitude, p_lng: k.longitude, p_dogruluk: k.accuracy == null ? null : Math.round(k.accuracy), p_zaman: new Date(simdi()).toISOString() });
+        sonSonuc = (r && r.sonuc) || null;
+        if (sonSonuc === 'riza_yok') durum = { ...durum, riza: false }; // merkezde rıza geri alınmış / metin değişmiş
+        return sonSonuc || 'bekle';
+      } catch (e) {
+        if (!(e && e.cevrimdisi)) { sonOkuma = 0; } // merkez reddetti: durum yeniden okunsun
+        sonGonderim = 0; // gidemedi: sıradaki turda yeniden
+        return e && e.cevrimdisi ? 'cevrimdisi' : 'hata';
+      } finally {
+        mesgul = false;
+      }
+    }
+    /** Telefon sekmesindeki satır: { goster, kod, baslik, metin, dugme } */
+    function ozet({ mesaide = false } = {}) {
+      if (!destek || !durum) return { goster: false };
+      if (!durum.riza) {
+        const eski = Number(durum.gecerli_surum) > KONUM_RIZA_METNI.surum;
+        return { goster: true, kod: 'kapali', baslik: 'Konum paylaşımı kapalı', metin: eski ? 'Konum paylaşımını açmak için uygulamanın yeni sürümü gerekiyor.' : 'Haritada görünmüyorsun. Çalışmana engel değil.', dugme: eski ? null : 'ac' };
+      }
+      if (izinHata) return { goster: true, kod: 'izin', baslik: 'Telefon konum izni vermedi', metin: 'İzin verdin ama telefon konumu vermiyor. Telefonun ayarlarından JT Kurye için konumu "Uygulamayı kullanırken" yap.', dugme: 'geri' };
+      return { goster: true, kod: 'acik', baslik: 'Konum paylaşımı açık', metin: mesaide ? 'Vardiyan açıkken ve uygulama ekrandayken konumun yöneticiye gider.' : 'Vardiya kapalı: şu an konum gönderilmiyor.', dugme: 'geri' };
+    }
+    return {
+      tazele, rizaYaz, tik, ozet,
+      durum: () => durum, destek: () => destek, sonSonuc: () => sonSonuc,
+      sorulsunMu: ({ mesaide = false } = {}) => destek === true && konumRizaSorulsun(durum, { mesaide, buOturumdaSoruldu: soruldu }),
+      soruldu: () => { soruldu = true; },
+      sifirla: () => { durum = null; destek = null; sonOkuma = 0; sonGonderim = 0; izinHata = null; sonSonuc = null; soruldu = false; sonMesaide = null; },
+    };
+  }
+
+  // ------------------------------------------------------------------ bas-konuş (03.12; docs/plan/BAS-KONUS-PLANI.md)
+  // Kısa sesli mesaj: basılı tut – konuş – bırak. Tek ortak kanal (vardiyadaki kuryeler + yönetici). Mantık burada
+  // (arayüzden ve tarayıcıdan bağımsız; Node'da denenir); mikrofon / hoparlör uygulama.js + ses.js'te.
+  /**
+   * Merkez bu yeteneği kurdu mu? (defter_kurye_ozet → varis_ayar.yetenek; taslak SQL 20261203080000_yetenek.sql)
+   * Bayrak yoksa (bugünkü canlı merkez) uygulama o yeteneğin çağrılarını HİÇ yapmaz: istek yok, hata yok, ekran yok.
+   */
+  function yetenekVar(ozet, ad) {
+    const y = ozet && ozet.varis_ayar && ozet.varis_ayar.yetenek;
+    return Boolean(y && typeof y === 'object' && y[ad] === true);
+  }
+  /** Bas-konuş ayarları — TEK YER. Kayıt biçimi sırası telefon denemesinin sonucuna göre buradan değişir. */
+  const SES_AYAR = {
+    bicimler: ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'], // sırayla denenir: önce mp4, olmuyorsa webm
+    bitHizi: 24000,       // saniyede bit (30 sn ≈ 90 KB). Telefon uymayabilir: boyut sınırı ayrıca denetlenir
+    enUzunMs: 30000,      // 30 sn'de kendiliğinden biter ve gönderir
+    enKisaMs: 300,        // 0,3 sn'den kısa basış gönderilmez
+    enBuyukBayt: 300000,  // merkezin sınırı (300 KB)
+    yoklamaMs: 3500,      // "yeni ses var mı" (sadece uygulama ekranda ve vardiya açıkken)
+    iptalPx: 70,          // parmak bu kadar yukarı kayınca bırakış = iptal
+    ilkCalmaMs: 120000,   // uygulama açılınca sadece son 2 dakikanın sesleri kendiliğinden çalar; eskiler listede bekler
+    onbellek: 12,         // bellekte tutulan ses sayısı (diske hiç yazılmaz)
+    yokMs: 600000,        // merkez beklenmedik hata verirse 10 dk sorma
+  };
+  const SES_TURLER = ['audio/mp4', 'audio/aac', 'audio/mpeg', 'audio/webm', 'audio/ogg'];
+  /** destekliMi(tur): MediaRecorder.isTypeSupported. Döner: ilk desteklenen biçim; hiçbiri yoksa '' (telefonun varsayılanı) */
+  function sesBicimSec(destekliMi, bicimler = SES_AYAR.bicimler) {
+    if (typeof destekliMi !== 'function') return '';
+    for (const b of bicimler) { try { if (destekliMi(b)) return b; } catch (e) { /* sıradaki */ } }
+    return '';
+  }
+  /** Kaydın türü → merkezin kabul ettiği yalın tür ("audio/webm;codecs=opus" → "audio/webm"); tanınmıyorsa null */
+  function sesTur(mime) {
+    let t = String(mime || '').toLowerCase().split(';')[0].trim();
+    if (t === 'audio/x-m4a' || t === 'audio/m4a' || t === 'video/mp4') t = 'audio/mp4';
+    if (t === 'video/webm') t = 'audio/webm';
+    return SES_TURLER.includes(t) ? t : null;
+  }
+  /** Parmak kalkınca ne olsun: 'iptal' (yukarı kaydırdı) | 'kisa' (0,3 sn'den kısa) | 'gonder' */
+  function sesBirak({ sureMs = 0, yukariPx = 0 } = {}, ayar = SES_AYAR) {
+    if (Number(yukariPx) >= ayar.iptalPx) return 'iptal';
+    if (!(Number(sureMs) >= ayar.enKisaMs)) return 'kisa';
+    return 'gonder';
+  }
+  const sesSaniye = (ms) => { const s = Math.max(0, Math.floor(Number(ms || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  /** Kayıt sayacı: "0:07 / 0:30" */
+  const sesSayac = (ms, ayar = SES_AYAR) => `${sesSaniye(Math.min(Number(ms) || 0, ayar.enUzunMs))} / ${sesSaniye(ayar.enUzunMs)}`;
+  // Yönetici: merkez kısa adını bildiriyorsa o (04.12, karar 5: "Tuti", "Ahmet"); bildirmiyorsa / eski merkezde "Yönetici"
+  const sesAd = (m) => (m && m.kim === 'yonetici' ? (m.ad && m.ad !== 'Yonetici' ? String(m.ad) : 'Yönetici') : String((m && m.ad) || 'Kurye'));
+  const SES_SONUC = {
+    tamam: 'Gönderildi', cevrimdisi: 'Gönderilemedi — internet yok', hata: 'Gönderilemedi', cok_sik: 'Çok sık gönderdin — biraz bekle',
+    cok_kisa: 'Basılı tutup konuş', cok_uzun: 'Kayıt çok uzun', cok_buyuk: 'Kayıt çok büyük oldu — daha kısa konuş',
+    tur_gecersiz: 'Bu telefonun ses biçimi desteklenmiyor', veri_gecersiz: 'Kayıt bozuk çıktı — yeniden dene', vardiya_kapali: 'Vardiya kapalı — kanal sadece vardiyadayken açık',
+  };
+  function b64Yaz(bayt) {
+    let s = '';
+    for (let i = 0; i < bayt.length; i += 0x8000) s += String.fromCharCode.apply(null, bayt.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function b64Oku(metin) {
+    const s = atob(String(metin || ''));
+    const a = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+    return a;
+  }
+  /**
+   * Bas-konuş yöneticisi. rpc(fn, args): cihaz anahtarını kendisi ekleyen çağrı.
+   * cal({ id, tur, bayt, ad }): Promise<'bitti' | 'durdu' | 'sessiz' | 'calinamadi'>; durdur(): çalanı keser (cal 'durdu' döner).
+   * degisti(): ekran yeniden çizilsin. Sesler sadece bellekte durur; uygulama kapanınca gider.
+   */
+  function sesYoneticisi({ rpc, cal, durdur = () => {}, simdi = () => Date.now(), ayar = SES_AYAR, degisti = () => {} }) {
+    let acik = false, sonId = 0, ilk = true, sonYoklama = 0, mesgul = false, yokZamani = 0;
+    let mesajlar = [];            // { id, kim, ad, sure_ms, tur, zaman, benim, dinlendi, taze, sonuc }
+    let sira = [];                // çalınacak mesaj numaraları
+    const onbellek = new Map();   // numara → { tur, bayt }
+    let calan = null, elle = null, dongu = false, kayitta = false, sustur = false, kendiliginden = true, bekleyen = null, gonderiyor = false, sonGonderim = null;
+
+    function kes() { if (calan != null) { calan = null; try { durdur(); } catch (e) { /* yok */ } } }
+    function kapat() {
+      mesajlar = []; sira = []; onbellek.clear(); kes();
+      sonId = 0; ilk = true; sonYoklama = 0; bekleyen = null; sonGonderim = null;
+    }
+    function eskileriAt(sunucuMs, omurDk) {
+      const sinir = sunucuMs - (Number(omurDk) > 0 ? Number(omurDk) : 120) * 60000;
+      const once = mesajlar.length;
+      mesajlar = mesajlar.filter((m) => !(Date.parse(m.zaman) <= sinir));
+      if (mesajlar.length !== once) {
+        const var_ = new Set(mesajlar.map((m) => m.id));
+        sira = sira.filter((id) => var_.has(id));
+        for (const id of [...onbellek.keys()]) if (!var_.has(id)) onbellek.delete(id);
+      }
+      return once - mesajlar.length;
+    }
+    /**
+     * Zamanlayıcıdan (saniyede bir) çağrılır; isteği kendisi seyreltir. Döner: 'kapali' | 'bekle' | 'ayni' | 'yeni' |
+     * 'cevrimdisi' | 'hata' | merkezin sonucu. yetenek / mesaide yoksa HİÇ istek yapmaz.
+     */
+    async function yokla({ yetenek = false, mesaide = false, gorunur = true, sessiz = false, zorla = false } = {}) {
+      sustur = Boolean(sessiz);
+      if (!yetenek || !mesaide) {
+        if (acik) { acik = false; kapat(); degisti(); }
+        return 'kapali';
+      }
+      if (!acik) { acik = true; degisti(); }
+      if (!gorunur) return 'bekle';
+      const t = simdi();
+      if (yokZamani && t - yokZamani < ayar.yokMs) return 'bekle';
+      if (mesgul || (!zorla && sonYoklama && t - sonYoklama < ayar.yoklamaMs)) { calSiradaki(); return 'bekle'; }
+      mesgul = true;
+      sonYoklama = t;
+      try {
+        const r = await rpc('defter_ses_liste', { p_sonra: sonId });
+        if (!acik) return 'kapali'; // cevap beklerken vardiya kapandı
+        if (!r || r.sonuc !== 'tamam') {
+          if (r && r.sonuc === 'vardiya_kapali') { kapat(); degisti(); }
+          return (r && r.sonuc) || 'hata';
+        }
+        yokZamani = 0;
+        const sunucu = Date.parse(r.sunucu) || t;
+        const yeni = (Array.isArray(r.mesajlar) ? r.mesajlar : []).filter((m) => m && Number(m.id) > sonId).sort((a, b) => Number(a.id) - Number(b.id));
+        for (const m of yeni) {
+          const id = Number(m.id);
+          sonId = Math.max(sonId, id);
+          const benim = Boolean(m.benim);
+          const taze = !benim && (!ilk || sunucu - Date.parse(m.zaman) <= ayar.ilkCalmaMs);
+          mesajlar.push({ id, kim: m.kim === 'yonetici' ? 'yonetici' : 'kurye', ad: sesAd(m), sure_ms: Number(m.sure_ms) || 0, tur: String(m.tur || ''), zaman: m.zaman, benim, dinlendi: benim, taze, sonuc: null });
+          if (taze && kendiliginden) sira.push(id);
+        }
+        ilk = false;
+        const atilan = eskileriAt(sunucu, r.omur_dk);
+        if (yeni.length || atilan) degisti();
+        calSiradaki();
+        return yeni.length ? 'yeni' : 'ayni';
+      } catch (e) {
+        if (e && e.cevrimdisi) return 'cevrimdisi';
+        yokZamani = t; // beklenmedik (bayrak var ama çağrı yok / cihaz kapalı): 10 dk sorma
+        return 'hata';
+      } finally {
+        mesgul = false;
+      }
+    }
+    async function indir(id) {
+      if (onbellek.has(id)) return onbellek.get(id);
+      const r = await rpc('defter_ses_al', { p_id: id });
+      if (!r || r.sonuc !== 'tamam' || !r.veri_base64) return null;
+      const v = { tur: sesTur(r.tur) || String(r.tur || ''), bayt: b64Oku(r.veri_base64) };
+      onbellek.set(id, v);
+      while (onbellek.size > ayar.onbellek) onbellek.delete(onbellek.keys().next().value);
+      return v;
+    }
+    /** Sıradaki sesleri art arda çalar. Kayıt sırasında ve tam ekran uyarı / teklif zili çalarken (sessiz) başlamaz. */
+    async function calSiradaki() {
+      if (dongu) return;
+      dongu = true;
+      try {
+        while (acik && !kayitta && sira.length && (!sustur || sira[0] === elle)) {
+          const id = sira.shift();
+          if (id === elle) elle = null;
+          const m = mesajlar.find((x) => x.id === id);
+          if (!m) continue;
+          calan = id;
+          degisti();
+          let s = 'calinamadi';
+          try {
+            const v = await indir(id);
+            if (calan !== id) s = 'durdu';
+            else if (!v) s = 'yok';
+            else s = (await cal({ id, tur: v.tur, bayt: v.bayt, ad: m.ad })) || 'calinamadi';
+          } catch (e) {
+            s = e && e.cevrimdisi ? 'cevrimdisi' : 'calinamadi';
+          }
+          if (calan === id) calan = null;
+          m.sonuc = s;
+          if (s === 'bitti') m.dinlendi = true;
+          if (s === 'yok') { mesajlar = mesajlar.filter((x) => x.id !== id); onbellek.delete(id); } // 2 saati doldu
+          degisti();
+        }
+      } finally {
+        dongu = false;
+      }
+    }
+    /** Listeden / şeritten elle dinleme: çalanı keser, bu sesi öne alır */
+    function dinle(id) {
+      id = Number(id);
+      if (!acik || kayitta || !mesajlar.some((m) => m.id === id)) return false;
+      sira = [id, ...sira.filter((x) => x !== id)];
+      elle = id; // elle dinleme, uyarı ekranı açıkken (sessiz) de çalışır
+      kes();
+      calSiradaki();
+      return true;
+    }
+    /** Mikrofon açılmadan hemen önce: çalan ses kesilir ve kayıt bitince baştan çalınmak üzere sıranın başına döner */
+    function kayitBasladi() {
+      kayitta = true;
+      if (calan != null) { sira = [calan, ...sira.filter((x) => x !== calan)]; kes(); degisti(); }
+    }
+    function kayitBitti() { kayitta = false; calSiradaki(); }
+    function kendiligindenAyarla(v) {
+      kendiliginden = Boolean(v);
+      if (!kendiliginden) { sira = []; kes(); }
+      degisti();
+    }
+    /** Kayıt bitti → gönder. kayit: { bayt (Uint8Array), tur, sure_ms }. Döner: { ok, sonuc, metin, tekrar } */
+    async function gonder(kayit) {
+      const tur = sesTur(kayit && kayit.tur);
+      const bayt = kayit && kayit.bayt;
+      const son = (sonuc) => { sonGonderim = { ok: false, sonuc, metin: SES_SONUC[sonuc] || SES_SONUC.hata, tekrar: false }; degisti(); return sonGonderim; };
+      if (!acik) return son('vardiya_kapali');
+      if (!tur) return son('tur_gecersiz');
+      if (!bayt || !bayt.length) return son('veri_gecersiz');
+      if (bayt.length > ayar.enBuyukBayt) return son('cok_buyuk');
+      if (!(Number(kayit.sure_ms) >= ayar.enKisaMs)) return son('cok_kisa');
+      bekleyen = { p_veri_base64: b64Yaz(bayt), p_tur: tur, p_sure_ms: Math.min(ayar.enUzunMs, Math.round(Number(kayit.sure_ms))) };
+      return tekrarDene();
+    }
+    /** "Gönderilemedi — tekrar dene": kayıt bellekte durur (uygulama kapanırsa kaybolur) */
+    async function tekrarDene() {
+      if (!bekleyen) return { ok: false, sonuc: 'yok', metin: '', tekrar: false };
+      if (gonderiyor) return { ok: false, sonuc: 'bekle', metin: '', tekrar: true };
+      gonderiyor = true;
+      sonGonderim = null;
+      degisti();
+      let s = 'hata';
+      try {
+        const r = await rpc('defter_ses_gonder', bekleyen);
+        s = (r && r.sonuc) || 'hata';
+      } catch (e) {
+        s = e && e.cevrimdisi ? 'cevrimdisi' : 'hata';
+      }
+      gonderiyor = false;
+      if (!['cevrimdisi', 'hata', 'cok_sik'].includes(s)) bekleyen = null; // gitti ya da yeniden denemek işe yaramaz
+      if (s === 'tamam') sonYoklama = 0; // kendi mesajım listeye hemen düşsün
+      sonGonderim = { ok: s === 'tamam', sonuc: s, metin: SES_SONUC[s] || SES_SONUC.hata, tekrar: Boolean(bekleyen) };
+      degisti();
+      return sonGonderim;
+    }
+    function vazgec() { bekleyen = null; sonGonderim = null; degisti(); }
+    /** Ekran için tek özet */
+    function gorunum() {
+      const c = calan != null ? mesajlar.find((m) => m.id === calan) : null;
+      const bekleyenler = mesajlar.filter((m) => m.taze && !m.dinlendi && m.id !== calan);
+      let serit = null;
+      if (c) serit = { kod: 'caliyor', id: c.id, ad: c.ad, metin: `${c.ad} konuşuyor` };
+      else if (bekleyenler.length && !sira.length) {
+        const m = bekleyenler[0];
+        serit = { kod: 'bekliyor', id: m.id, ad: m.ad, adet: bekleyenler.length, metin: bekleyenler.length > 1 ? `${bekleyenler.length} yeni ses — dinlemek için dokun` : `${m.ad} konuştu — dinlemek için dokun` };
+      }
+      return { acik, kayitta, gonderiyor, kendiliginden, tekrar: Boolean(bekleyen), sonGonderim, calan, serit, dinlenmemis: bekleyenler.length,
+        mesajlar: mesajlar.slice().reverse().map((m) => ({ ...m })) };
+    }
+    return {
+      yokla, dinle, gonder, tekrarDene, vazgec, kayitBasladi, kayitBitti, kendiligindenAyarla, gorunum,
+      sifirla: () => { acik = false; kapat(); kayitta = false; sustur = false; kendiliginden = true; yokZamani = 0; },
+    };
+  }
+
   return {
+    yetenekVar, SES_AYAR, SES_SONUC, sesBicimSec, sesTur, sesBirak, sesSayac, sesSaniye, sesAd, sesYoneticisi, b64Yaz, b64Oku,
+    KONUM_RIZA_METNI, KONUM_ARALIK_SN, konumRizaSorulsun, konumGonderilsin, teslimKonumuAlinsin, konumYoneticisi,
     iosSurumu, webBildirimDurumu, hashSiparis, teklifSesiCalsin, TEKLIF_SES_MS,
     api, kuyruk, rastgele, eylemKimligi, kayitAdi, dugmeler, uyarilar, almaYazisi, odemeAdi, para, kodDuzelt, CevrimdisiHata, SunucuHata,
     durumAdi, tahminiDurum, nedenDogrula, iptalUyarisi, adimYazisi, DURUM_ADI, ekranUyarilari, ekranUyarisi, gordumCagrisi,

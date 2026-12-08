@@ -76,7 +76,83 @@
       if (zamanlayici) clearTimeout(zamanlayici);
       zamanlayici = null;
     }
-    return { ac, baslat, durdur, durum, DESEN };
+    // ---------------------------------------------------------------- bas-konuş (03.12): ses mesajı çalma
+    // Zil sesiyle AYNI ses motoru (ilk dokunuşta açılan): tarayıcı dokunuş olmadan ses çalmaz, motor bir kez açılınca
+    // sonradan gelen sesler kendiliğinden çalabilir. Motor çözemezse (biçim) <audio> ile denenir.
+    // cal(bayt, tur) → Promise<'bitti' | 'durdu' | 'sessiz' | 'calinamadi'>. 'sessiz': ses motoru henüz açılmadı (dokunuş yok).
+    let calCoz = null, calKaynak = null, calEl = null, calZaman = null, calAdres = null;
+    function calBitir(s) {
+      const coz = calCoz;
+      calCoz = null;
+      if (calZaman) clearTimeout(calZaman);
+      calZaman = null;
+      const k = calKaynak, el = calEl;
+      calKaynak = null; calEl = null;
+      if (k) { try { k.onended = null; k.stop(); } catch (e) { /* bitmişti */ } }
+      if (el) { try { el.onended = el.onerror = null; el.pause(); } catch (e) { /* yok */ } }
+      if (calAdres) { try { pencere.URL.revokeObjectURL(calAdres); } catch (e) { /* yok */ } calAdres = null; }
+      durum.mesaj = null;
+      if (coz) coz(s);
+    }
+    function elemanla(bayt, tur, coz) {
+      try {
+        if (!pencere.Audio || !pencere.Blob || !pencere.URL) return calBitir('calinamadi');
+        calAdres = pencere.URL.createObjectURL(new pencere.Blob([bayt], { type: tur || 'audio/mp4' }));
+        const el = new pencere.Audio();
+        calEl = el;
+        el.onended = () => { if (calCoz === coz) calBitir('bitti'); };
+        el.onerror = () => { if (calCoz === coz) calBitir('calinamadi'); };
+        el.src = calAdres;
+        const p = el.play();
+        if (p && p.catch) p.catch((e) => { if (calCoz === coz) calBitir(e && e.name === 'NotAllowedError' ? 'sessiz' : 'calinamadi'); });
+      } catch (e) {
+        if (calCoz === coz) calBitir('calinamadi');
+      }
+    }
+    function cal(bayt, tur) {
+      calDurdur();
+      return new Promise((coz) => {
+        calCoz = coz;
+        durum.mesaj = 'hazirlaniyor';
+        const c = sesMotoru();
+        if (!c || !c.decodeAudioData) return elemanla(bayt, tur, coz);
+        if (durum.acik && c.state !== 'running' && c.resume) { try { c.resume().catch(() => {}); } catch (e) { /* yok */ } }
+        const kopya = bayt.buffer.slice(bayt.byteOffset, bayt.byteOffset + bayt.byteLength); // çözme veriyi tüketir: önbellekteki kalsın
+        const tamam = (tampon) => {
+          if (calCoz !== coz) return;
+          if (c.state !== 'running') return calBitir('sessiz');
+          try {
+            const k = c.createBufferSource();
+            k.buffer = tampon;
+            k.connect(c.destination);
+            k.onended = () => { if (calKaynak === k) { calKaynak = null; calBitir('bitti'); } };
+            calKaynak = k;
+            durum.mesaj = 'caliyor';
+            durum.mesajCalma = (durum.mesajCalma || 0) + 1;
+            k.start();
+            calZaman = setTimeout(() => { if (calCoz === coz) calBitir('bitti'); }, Math.round(((tampon && tampon.duration) || 30) * 1000) + 1500); // "bitti" haberi gelmezse sıra tıkanmasın
+          } catch (e) {
+            elemanla(bayt, tur, coz);
+          }
+        };
+        const olmadi = () => { if (calCoz === coz) elemanla(bayt, tur, coz); };
+        try {
+          const p = c.decodeAudioData(kopya, tamam, olmadi);
+          if (p && p.catch) p.catch(() => {});
+        } catch (e) {
+          olmadi();
+        }
+      });
+    }
+    function calDurdur() { if (calCoz) calBitir('durdu'); }
+    // Kayıt sırasında iPhone'un ses oturumu "kayıt + çalma" olmalı; bitince yeniden "çalma" (sessiz düğmesine rağmen duyulsun)
+    function kayitModu(acikMi) {
+      try {
+        const n = pencere.navigator;
+        if (n && n.audioSession) n.audioSession.type = acikMi ? 'play-and-record' : 'playback';
+      } catch (e) { /* eski iOS */ }
+    }
+    return { ac, baslat, durdur, durum, DESEN, cal, calDurdur, kayitModu };
   }
   return { olustur, DESEN, diziSuresi };
 });
