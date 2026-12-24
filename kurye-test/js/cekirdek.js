@@ -652,7 +652,7 @@
       ['İzin vermezsen', 'Çalışmaya aynen devam edersin; sadece haritada görünmezsin ve teslim anındaki konumun da kaydedilmez.'],
       ['Geri almak', 'İstediğin zaman Telefon sekmesinden izni geri alabilirsin; son konumun hemen silinir.'],
     ],
-    sorumlu: 'Veri sorumlusu: JetPacket. Aydınlatma metninin tamamını yöneticinden isteyebilirsin.',
+    sorumlu: 'Veri sorumlusu: JetPacet. Aydınlatma metninin tamamını yöneticinden isteyebilirsin.',
     kabul: 'Kabul ediyorum',
     red: 'Şimdi değil',
   };

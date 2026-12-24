@@ -154,6 +154,7 @@
     try {
       if (!anahtar || rol !== 'kurye') return;
       const H = window.JTHazirlik && window.JTHazirlik.eklenti();
+      if (!H && iosUygulamaMi()) return; // iPhone uygulaması (15.12): bildirim yolu merkezde henüz tanımlı değil; "web" YAZILMAZ
       if (!H) { await rpc('defter_bildirim_yolu', { p_anahtar: anahtar, p_yol: 'web' }); return; }
       if (!H.bildirimYolu) return;
       // Deneme bildirimi (04.11): uygulama kapalıyken de "geldi" diyebilmek için merkez ayarı telefonun tercih dosyasına
@@ -166,7 +167,12 @@
   // Sadece web uygulamasında (Android eklentisi yok; APK'da sw.js kaydedilmez, orada FCM var). İzin SADECE düğmeyle istenir
   // (iPhone başka türlü sormaz). Abonelik merkeze cihaz anahtarıyla yazılır (defter_kurye_push_kaydet). İzin önceden
   // verilmişse açılışta abonelik sessizce tazelenir (merkez pasif yaptıysa ya da yeni girişte).
-  const webMi = () => !(window.JTHazirlik && window.JTHazirlik.eklenti());
+  // Üç durum (15.12): web (eklenti yok) / Android uygulaması (eklenti) / iPhone uygulaması (eklenti var + iPhone).
+  // webMi: yalnız tarayıcı / ana ekran web uygulaması → web bildirimi, sw.js. iPhone uygulamasında web bildirimi KAPALI.
+  // androidDegil: sesi ve titreşimi Android eklentisi üstlenmiyor (web ya da iPhone uygulaması) → uygulamanın kendi sesi.
+  const androidDegil = () => !(window.JTHazirlik && window.JTHazirlik.eklenti());
+  const iosUygulamaMi = () => Boolean(window.JTHazirlik && window.JTHazirlik.iosEklenti && window.JTHazirlik.iosEklenti());
+  const webMi = () => androidDegil() && !iosUygulamaMi();
   const swVar = () => 'serviceWorker' in navigator && !!navigator.serviceWorker && 'PushManager' in window && typeof Notification !== 'undefined';
   const standaloneMi = () => navigator.standalone === true || Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   const b64uBayt = (s) => { const t = String(s || '').replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
@@ -371,7 +377,7 @@
     });
   }
   const konumY = C.konumYoneticisi({ rpc: (fn, args) => rpc(fn, { ...args, p_anahtar: anahtar }), konumAl: konumHafif });
-  const KONUM_ENGEL = ['teklifEkran', 'iptalEkran', 'varisKutu', 'bitirKutu', 'nedenKutu', 'posKutu', 'nakitKutu']; // bunlar açıkken rıza ekranı kendiliğinden açılmaz
+  const KONUM_ENGEL = ['teklifEkran', 'iptalEkran', 'varisKutu', 'bitirKutu', 'nedenKutu', 'posKutu', 'nakitKutu', 'hesapSilEkran', 'hesapSilSonuc']; // bunlar açıkken rıza ekranı kendiliğinden açılmaz
   const konumKurye = () => Boolean(anahtar) && rol === 'kurye' && Boolean(ozet);
   async function konumTazele(zorla) {
     if (!konumKurye() || cevrimdisi) return;
@@ -647,7 +653,7 @@
         const H = window.JTHazirlik && window.JTHazirlik.eklenti();
         if (H && H.iptalAlarm) H.iptalAlarm({ ...eklentiUyari(u), baslik: u.tur === 'iptal' ? 'İPTAL — bu siparişe gitmeyin' : u.alt, metin: u.dukkan || '' });
       } catch (e) { /* tarayıcıda eklenti yok */ }
-      if (webMi()) titret([500, 200, 500, 200, 500]); // web: titreşim varsa titrer, yoksa (iPhone) kırmızı şerit
+      if (androidDegil()) titret([500, 200, 500, 200, 500]); // web: titreşim varsa titrer, yoksa (iPhone) kırmızı şerit
     }
     webSesGuncelle();
   }
@@ -782,6 +788,7 @@
       $('ozNakitEtiket').textContent = $('bitirNakitEtiket').textContent = 'işletmelere borcum';
       seritSigdir();
     }
+    hesapSilCiz();
     durumCiz();
     gorevCiz();
     teklifCiz();
@@ -1015,7 +1022,7 @@
   // ------------------------------------------------------------------ uygulama açıkken ses (web; iPhone adım 7, 09.11)
   // Android'de sesi eklenti çalar. Web'de: tam ekran uyarı (iptal / geri alındı / devir / atandı) açıkken "GÖRDÜM"e kadar,
   // kendiliğinden açılan yeni sipariş teklifi açıkken tarayıcı sesi (js/ses.js). Tarayıcı sesi ilk dokunuştan sonra açar.
-  const webSes = () => (webMi() && window.JTSes) || null;
+  const webSes = () => (androidDegil() && window.JTSes) || null;
   const sesAc = () => { const S = webSes(); if (S) S.ac(); };
   document.addEventListener('pointerdown', sesAc, true);
   document.addEventListener('keydown', sesAc, true);
@@ -1124,21 +1131,21 @@
   });
 
   // ------------------------------------------------------------------ basılı tutarak onay (1 sn; erken bırakılırsa bir şey olmaz)
-  function tutBagla(b, bitti) {
+  function tutBagla(b, bitti, ms = 1000) {
     let z = null;
     const bas = (e) => {
       if (e) e.preventDefault();
       if (z || b.disabled) return;
       b.classList.add('basiliyor');
       titret(15);
-      z = setTimeout(() => { z = null; b.classList.remove('basiliyor'); titret(60); bitti(); }, 1000);
+      z = setTimeout(() => { z = null; b.classList.remove('basiliyor'); titret(60); bitti(); }, ms);
     };
     const birak = () => {
       if (!z) return;
       clearTimeout(z);
       z = null;
       b.classList.remove('basiliyor');
-      mesaj(false, 'Onaylamak için 1 saniye basılı tutun.');
+      mesaj(false, `Onaylamak için ${Math.round(ms / 1000)} saniye basılı tutun.`, ms > 1000 && $('hesapSilMsg') ? 'hesapSilMsg' : undefined);
     };
     b.addEventListener('pointerdown', bas);
     for (const t of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(t, birak);
@@ -1364,6 +1371,71 @@
   }
   const bitirKapat = () => $('bitirKutu').classList.add('hidden');
 
+  // ------------------------------------------------------------------ hesabımı sil (15.12)
+  // Telefon sekmesinin en altındaki sönük düğme → ne silinir / ne kalır → engel varsa nedeni → 3 sn basılı tut → sonuç.
+  // Düğme YALNIZ kurye rolünde ve merkez "hesap_sil" yeteneğini bildirirse görünür; yetenek yokken merkeze istek gitmez.
+  // İnternet yoksa silme başlamaz; istek kuyruğa girmez. Mantık js/hesap-sil.js hesapSilYoneticisi'nde.
+  const HS = window.JTHesapSil;
+  const hesapSilY = HS.hesapSilYoneticisi({ rpc: (fn, args) => rpc(fn, { ...args, p_anahtar: anahtar }) });
+  const hesapSilAcik = () => Boolean(anahtar) && HS.hesapSilGorunur(ozet, rol);
+  function hesapSilCiz() {
+    const b = $('btnHesapSil');
+    if (b) b.classList.toggle('hidden', !hesapSilAcik());
+    if (!hesapSilAcik()) $('hesapSilEkran').classList.add('hidden'); // yetenek düştü / rol değişti: açık ekran kapanır
+  }
+  const hesapSilMadde = (baslik, satirlar, sinif = '') => `<div class="madde ${sinif}"><b>${esc(baslik)}</b><ul>${satirlar.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  async function hesapSilAc() {
+    if (!hesapSilAcik()) return;
+    if (cevrimdisi || navigator.onLine === false) return mesaj(false, 'İnternet yok — hesap silme başlatılamaz. Bağlantı gelince tekrar dene.');
+    const b = $('btnHesapSil');
+    b.disabled = true;
+    const d = await hesapSilY.durumOku({ yetenek: hesapSilAcik() });
+    b.disabled = false;
+    if (!d.ok) {
+      if (d.hata === 'cihaz') return cikis(true);
+      if (d.hata === 'yok') return;
+      return mesaj(false, d.hata === 'cevrimdisi' ? 'İnternet yok — hesap silme başlatılamaz. Bağlantı gelince tekrar dene.' : 'Şu an açılamadı, biraz sonra tekrar dene.');
+    }
+    const M = HS.HESAP_SIL_METNI;
+    const engel = HS.hesapSilEngelleri(d.engel);
+    yaz($('hesapSilMetin'), `<h1 id="hesapSilBaslik">${esc(M.baslik)}</h1><p class="giris">${esc(M.giris)}</p>`
+      + hesapSilMadde(M.silinenBaslik, M.silinen) + hesapSilMadde(M.kalanBaslik, M.kalan)
+      + (engel.length ? `<div class="madde engel" role="alert" data-hesap-engel="${esc(d.engel.join(','))}"><b>${esc(M.engelBaslik)}</b><ul>${engel.map(([t, a]) => `<li><b>${esc(t)}.</b> ${esc(a)}</li>`).join('')}</ul><span>${esc(d.talep ? M.talepVar : M.engelAlt)}</span></div>` : ''));
+    $('hesapSilOnayYazi').textContent = engel.length ? M.onayTalep : M.onay;
+    $('btnHesapSilOnay').setAttribute('aria-label', `${engel.length ? 'Silme talebi bırak' : 'Hesabımı sil'}: 3 saniye basılı tutun`);
+    $('btnHesapSilOnay').classList.toggle('hidden', Boolean(engel.length && d.talep)); // talep zaten bekliyorsa yeniden bırakılmaz
+    $('btnHesapSilOnay').disabled = false;
+    $('hesapSilMsg').classList.add('hidden');
+    $('hesapSilEkran').classList.remove('hidden');
+    $('hesapSilEkran').scrollTop = 0;
+  }
+  const hesapSilKapat = () => $('hesapSilEkran').classList.add('hidden');
+  async function hesapSilOnay() {
+    if (!hesapSilAcik()) return hesapSilKapat();
+    if (navigator.onLine === false) return mesaj(false, 'İnternet yok — silinmedi. Bağlantı gelince tekrar dene.', 'hesapSilMsg');
+    const b = $('btnHesapSilOnay');
+    b.disabled = true;
+    const r = await hesapSilY.sil({ yetenek: hesapSilAcik() });
+    b.disabled = false;
+    if (!r.ok) {
+      if (r.hata === 'cihaz') { hesapSilKapat(); return cikis(true); }
+      return mesaj(false, r.hata === 'cevrimdisi' ? 'İnternet yok — silinmedi. Bağlantı gelince tekrar dene.' : 'Silinemedi, biraz sonra tekrar dene.', 'hesapSilMsg');
+    }
+    const M = HS.HESAP_SIL_METNI;
+    if (r.sonuc === 'silindi') {
+      cikis('silindi'); // telefondaki oturum kayıtları silinir, giriş ekranına dönülür; sonuç ekranı onun üstünde kalır
+      yaz($('hesapSilSonucMetin'), `<h1 id="hesapSilSonucBaslik">${esc(M.silindiBaslik)}</h1><p class="giris">${esc(M.silindiMetin)}</p>`);
+    } else {
+      hesapSilKapat();
+      const engel = HS.hesapSilEngelleri(r.engel);
+      yaz($('hesapSilSonucMetin'), `<h1 id="hesapSilSonucBaslik">${esc(M.talepBaslik)}</h1><p class="giris">${esc(M.talepMetin)}</p>`
+        + (engel.length ? `<div class="madde engel"><b>${esc(M.engelBaslik)}</b><ul>${engel.map(([t, a]) => `<li><b>${esc(t)}.</b> ${esc(a)}</li>`).join('')}</ul></div>` : ''));
+    }
+    $('hesapSilSonuc').dataset.sonuc = r.sonuc;
+    $('hesapSilSonuc').classList.remove('hidden');
+    $('hesapSilSonuc').scrollTop = 0;
+  }
+
   // ------------------------------------------------------------------ yönetici ekranı
   // Panel adresi + #siparis=<id>. Panel adresi ayarlı değilse null (düğme kapalı).
   const panelAdresi = (id) => (/^https:\/\//.test(AYAR.panel || '') ? String(AYAR.panel).replace(/#.*$/, '') + (id ? '#siparis=' + encodeURIComponent(id) : '') : null);
@@ -1515,9 +1587,10 @@
     }
     await yenile();
     // Web (iPhone, 09.11): telefon zili soramayız; vardiya açılınca hatırlatılır
-    if (!onceki && ozet && ozet.mesaide && rol === 'kurye' && webMi()) mesaj(true, 'Vardiya açık · zil açık, Odak (Rahatsız Etme) kapalı olsun.');
+    if (!onceki && ozet && ozet.mesaide && rol === 'kurye' && androidDegil()) mesaj(true, 'Vardiya açık · zil açık, Odak (Rahatsız Etme) kapalı olsun.');
   }
 
+  // otomatik: true = merkez cihazı kapatmış; 'silindi' = kurye hesabını sildi (15.12). İkisinde de soru sorulmaz.
   function cikis(otomatik) {
     if (!otomatik && !confirm('Bu telefondan çıkış yapılsın mı? Tekrar girmek için yöneticinizden yeni kod gerekir.')) return;
     // Web bildirimi (09.11): bu cihazın aboneliği merkezde kapatılır (otomatik çıkışta cihaz zaten kapalı)
@@ -1539,6 +1612,8 @@
     gonderilecek.clear();
     kapatilan.clear();
     $('iptalEkran').classList.add('hidden');
+    for (const k of ['hesapSilEkran', 'hesapSilSonuc', 'btnHesapSil']) $(k).classList.add('hidden'); // 15.12: hesap silme kutuları
+    hesapSilY.sifirla();
     for (const k of ['teklifEkran', 'varisKutu', 'bitirKutu', 'nedenKutu', 'posKutu', 'konumEkran', 'konumAyar']) $(k).classList.add('hidden');
     konumY.sifirla();
     if (sesKayit) sesBitir('iptal');
@@ -1555,7 +1630,8 @@
     liste = { yeni: [], benim: [] };
     goster('ekGiris');
     webSesGuncelle(); // web: çalan uyarı sesi durur
-    if (otomatik) mesaj(false, 'Bu telefonun kaydı kapatılmış. Yöneticinizden yeni kod isteyin.', 'girisMsg');
+    if (otomatik === 'silindi') mesaj(true, 'Hesabın silindi.', 'girisMsg');
+    else if (otomatik) mesaj(false, 'Bu telefonun kaydı kapatılmış. Yöneticinizden yeni kod isteyin.', 'girisMsg');
   }
 
   // ------------------------------------------------------------------ olaylar
@@ -1563,6 +1639,10 @@
   $('kod').addEventListener('keydown', (e) => { if (e.key === 'Enter') giris(); });
   $('btnMesai').onclick = () => { if (!ozet) return; if (ozet.mesaide) bitirAc(); else mesaiDegistir(); };
   tutBagla($('btnBitir'), () => { bitirKapat(); if (!bitirEngel) mesaiDegistir(); });
+  $('btnHesapSil').onclick = hesapSilAc;
+  $('btnHesapSilVazgec').onclick = hesapSilKapat;
+  $('btnHesapSilTamam').onclick = () => $('hesapSilSonuc').classList.add('hidden');
+  tutBagla($('btnHesapSilOnay'), hesapSilOnay, HS.HESAP_SIL_TUT_MS);
   $('btnBitirVazgec').onclick = bitirKapat;
   $('btnVarisSonra').onclick = varisKapat;
   $('btnPosEvet').onclick = () => posCevap(false);
@@ -1650,7 +1730,7 @@
     if (baskaMerkezKaydi) mesaj(false, 'Bu tarayıcıda başka bir JetTakip merkezinin kaydı var. Burada kodla giriş yaparsanız o kayıt bu tarayıcıdan kalkar.', 'girisMsg');
   }
   temaDugmeleri();
-  window.JTUygulama = { yenile, kuyruk, panelAdresi, bildirimdenAcildiMi, sekmeSec, webBildirimAc, webBildirimTazele, webDurumu: () => webDurum,
+  window.JTUygulama = { ortam: () => (iosUygulamaMi() ? 'ios' : webMi() ? 'web' : 'android'), yenile, kuyruk, panelAdresi, bildirimdenAcildiMi, sekmeSec, webBildirimAc, webBildirimTazele, webDurumu: () => webDurum,
     // konum (03.12): sanal deneme / testler için durum ve elle tetikleme
     konum: { durum: () => ({ okundu: konumY.destek() !== null, destek: konumY.destek(), riza: Boolean(konumY.durum() && konumY.durum().riza), sonSonuc: konumY.sonSonuc(),
       sorulacak: konumKurye() && konumY.sorulsunMu({ mesaide: Boolean(ozet && ozet.mesaide) }) }), tik: konumTik, tazele: () => konumTazele(true) },

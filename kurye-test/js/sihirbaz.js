@@ -35,7 +35,10 @@
       aciklama: 'Açılan ayarda <b>"Açılır pencere"</b> ve <b>"Kilit ekranında göster"</b> açık olsun.',
       dugmeler: [['Kanal ayarını aç', 'kanalAyari', 'alarm']] });
     l.push({ id: 'pil', baslik: 'Pil kısıtlaması yok', durum: h.pil_kisitlamasi_yok === true,
-      aciklama: 'Android uygulamayı uyutmasın: açılan soruda <b>İzin ver</b> deyin. Yoksa bildirimler gecikir ya da hiç gelmez.',
+      // 16.12: Play paketinde (eklenti play_dagitim bildirir) soru açılmaz, pil ayar listesi açılır; olağan pakette cümle aynı
+      aciklama: d && d.play_dagitim === true
+        ? `Android uygulamayı uyutmasın: açılan listede <b>${APP}</b>'yi bulun (görünmüyorsa üstten <b>"Tüm uygulamalar"</b>ı seçin), dokunun ve pil kısıtlamasını kaldırın (<b>"Optimize etme"</b> / <b>"Kısıtlama yok"</b>). Yoksa bildirimler gecikir ya da hiç gelmez.`
+        : 'Android uygulamayı uyutmasın: açılan soruda <b>İzin ver</b> deyin. Yoksa bildirimler gecikir ya da hiç gelmez.',
       dugmeler: h.pil_kisitlamasi_yok ? [] : [['Ayarla', 'pilIzniIste']] });
     l.push({ id: 'alarm_ses', baslik: 'Alarm ses düzeyi', durum: asy >= 50,
       aciklama: `Sipariş sesi alarm ses düzeyiyle çalar (telefon sessizdeyken de). Şu an: <b>${asy < 0 ? '?' : '%' + asy}</b>. En az %50, tercihen en yüksek.`,

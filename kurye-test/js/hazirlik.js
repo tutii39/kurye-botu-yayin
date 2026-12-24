@@ -4,11 +4,17 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const eklenti = () => {
+  const yerelEklenti = () => {
     const C = window.Capacitor;
     if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
     return C.Plugins && C.Plugins.Hazirlik ? C.Plugins.Hazirlik : C.registerPlugin ? C.registerPlugin('Hazirlik') : null;
   };
+  // Üç durum (15.12; js/ortam.js ortamTuru): web (eklenti yok) / Android uygulaması / iPhone uygulaması (eklenti var + iPhone).
+  // eklenti() = ANDROID eklentisi: iPhone uygulamasında null döner; böylece Android'e özgü çağrılar (vardiya hizmeti, FCM jetonu,
+  // alarm kanalı, sihirbaz, ses seçimi) iPhone'da hiç yapılmaz. Android ve web'de davranış eskisiyle aynı.
+  const ortam = () => (window.JTOrtam ? window.JTOrtam.ortamTuru(window.Capacitor) : 'android');
+  const eklenti = () => (ortam() === 'ios' ? null : yerelEklenti());
+  const iosEklenti = () => (ortam() === 'ios' ? yerelEklenti() : null);
   const APP = 'JetTakip Kurye';
 
   function item(durum, baslik, aciklama, dugmeler = [], onay = null) {
@@ -56,11 +62,29 @@
     $('liste').querySelectorAll('[data-onay="zil"]').forEach((c) => (c.onchange = () => { try { if (c.checked) localStorage.setItem(kayitAdi('jt_zil_tamam'), '1'); else localStorage.removeItem(kayitAdi('jt_zil_tamam')); } catch (e) { /* yok */ } webHazirlik(); }));
   }
   // Uygulama bildirim durumunu her tazelediğinde (Telefon sekmesi açıksa liste güncellenir)
-  function webCiz() { if (!eklenti() && !$('liste').closest('.hidden')) webHazirlik(); }
+  function webCiz() { if (!eklenti() && !iosEklenti() && !$('liste').closest('.hidden')) webHazirlik(); }
+
+  // ------------------------------------------------------------------ iPhone uygulaması (15.12; eklenti var + iPhone)
+  // Yalnız üç adım: bildirim, konum, mikrofon. Android hazırlığı / sihirbaz / ses seçimi ve web'in "ana ekrana ekle" adımı yok.
+  // Eklentinin iPhone tarafı henüz yazılmadı: durum() ya da izin yöntemi yoksa adım "ölçülmedi" kalır, uygulama bozulmaz.
+  async function iosHazirlik() {
+    const H = iosEklenti();
+    if (!H) return;
+    androidParcalari().forEach((e) => e.classList.add('hidden'));
+    let d = {};
+    try { d = (H.durum && (await H.durum())) || {}; } catch (e) { d = {}; }
+    const s = window.JTC.iosSurumu(navigator.userAgent);
+    $('cihaz').textContent = `iPhone${s ? ' · iOS ' + s.yazi : ''} · uygulama ${d.uygulama_surumu || (window.JT_AYAR || {}).surum || ''}`;
+    $('liste').innerHTML = window.JTOrtam.iosHazirlikAdimlari(d).map((a) => `<div data-ios-hazirlik="${esc(a.id)}">${item(a.durum, a.baslik, a.aciklama, a.dugmeler)}</div>`).join('');
+    $('liste').querySelectorAll('[data-act]').forEach((b) => (b.onclick = async () => {
+      try { if (typeof H[b.dataset.act] === 'function') await H[b.dataset.act]({}); } catch (e) { /* iPhone eklentisinde henüz yok */ }
+      iosHazirlik();
+    }));
+  }
 
   async function yenile() {
     const H = eklenti();
-    if (!H) return webHazirlik();
+    if (!H) return iosEklenti() ? iosHazirlik() : webHazirlik();
     androidParcalari().forEach((e) => e.classList.remove('hidden'));
     $('btnSihirbaz').classList.toggle('hidden', sihirbazSira >= 0);
     const d = await H.durum();
@@ -209,5 +233,5 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && sihirbazSira >= 0) sihirbazCiz(); });
   $('btnSihirbaz').onclick = () => sihirbaz(0);
 
-  window.JTHazirlik = { yenile, eklenti, sihirbaz, webCiz };
+  window.JTHazirlik = { yenile, eklenti, iosEklenti, sihirbaz, webCiz };
 })();

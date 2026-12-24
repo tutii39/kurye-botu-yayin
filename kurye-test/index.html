@@ -118,6 +118,8 @@
       <div class="tema-secim"><button type="button" data-tema="koyu" aria-pressed="true">Koyu</button><button type="button" data-tema="acik" aria-pressed="false">Açık</button></div>
       <h2>Çıkış</h2>
       <button id="btnCikis" class="buyuk tehlike">Bu telefondan çıkış yap</button>
+      <!-- Hesabımı sil (15.12): yalnız kurye rolünde ve merkez "hesap_sil" yeteneğini bildirirse görünür -->
+      <button id="btnHesapSil" class="bag sonuk hidden" type="button">Hesabımı sil</button>
     </div>
   </main>
 
@@ -153,6 +155,22 @@
     <div class="alt-k">
       <button id="btnKonumKabul" class="btn ana" type="button">Kabul ediyorum</button>
       <button id="btnKonumRed" class="btn ikincil" type="button">Şimdi değil</button>
+    </div>
+  </div>
+
+  <!-- Hesabımı sil (15.12): ne silinir / ne kalır → engel varsa nedeni → 3 sn basılı tutarak onay → sonuç ekranı -->
+  <div id="hesapSilEkran" class="katman hesapSil hidden" role="dialog" aria-modal="true" aria-labelledby="hesapSilBaslik">
+    <div id="hesapSilMetin" class="konumMetin"></div>
+    <p id="hesapSilMsg" class="mesaj hidden" role="status"></p>
+    <div class="alt-k">
+      <button id="btnHesapSilOnay" class="tut kirmizi uc-sn" type="button" aria-label="Hesabımı sil: 3 saniye basılı tutun"><span class="dolgu"></span><span class="yazi-t"><span id="hesapSilOnayYazi">HESABIMI SİL</span><small>3 saniye basılı tut</small></span></button>
+      <button id="btnHesapSilVazgec" class="btn ikincil" type="button">Vazgeç</button>
+    </div>
+  </div>
+  <div id="hesapSilSonuc" class="katman hesapSil hidden" role="alertdialog" aria-modal="true" aria-labelledby="hesapSilSonucBaslik">
+    <div id="hesapSilSonucMetin" class="konumMetin"></div>
+    <div class="alt-k">
+      <button id="btnHesapSilTamam" class="btn ana" type="button">Tamam</button>
     </div>
   </div>
 
@@ -233,6 +251,8 @@
 
   <script src="js/ayar.js?v=0.3.0-test"></script>
   <script src="js/cekirdek.js?v=0.3.0-test"></script>
+  <script src="js/hesap-sil.js?v=0.3.0-test"></script>
+  <script src="js/ortam.js?v=0.3.0-test"></script>
   <script src="js/sihirbaz.js?v=0.3.0-test"></script>
   <script src="js/hazirlik.js?v=0.3.0-test"></script>
   <script src="js/ses.js?v=0.3.0-test"></script>

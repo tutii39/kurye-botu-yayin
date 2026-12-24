@@ -109,7 +109,7 @@ p { margin: 8px 0; }
 .btn.ana.eylem { width: 100%; }
 #benim { flex: 1 0 auto; display: flex; flex-direction: column; gap: 12px; }
 #benim > .gorev.pos-iade:first-child, #benim > .gorev.nakit-kart:first-child { margin-top: auto; }
-#ekGiris:not(.hidden) { display: flex; flex-direction: column; min-height: 100%; }
+#ekGiris:not(.hidden) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 #ekGiris #btnGiris { margin-top: auto; }
 .btn.ana:active { background: var(--marka-koyu); }
 .btn[disabled], .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
@@ -343,3 +343,13 @@ button.tehlike { background: var(--kirmizi-dolgu); border-color: var(--kirmizi-d
 .sesListe button.yeni b::after { content: " •"; color: var(--marka); }
 .sesListe button.calan { border-color: var(--marka); color: var(--marka); }
 .sesListe .bos { color: var(--ikinci); text-align: center; padding: 14px 0; }
+
+/* Hesabımı sil (15.12): Telefon sekmesinin en altında sönük bağlantı; tam ekran açıklama + 3 sn basılı tutma */
+.bag.sonuk { min-height: 48px; margin-top: 18px; font-size: 14px; font-weight: 500; color: var(--ikinci); opacity: .8; }
+.katman.hesapSil { z-index: 26; gap: 12px; }
+.katman.hesapSil#hesapSilSonuc { z-index: 40; }
+.hesapSil .alt-k { flex: none; display: flex; flex-direction: column; gap: 10px; }
+.hesapSil .alt-k .btn { width: 100%; }
+.hesapSil .madde ul { margin: 4px 0 0; padding-left: 20px; font-size: 16px; color: var(--ikinci); }
+.hesapSil .madde.engel { border-color: var(--kirmizi-dolgu); }
+.tut.uc-sn.basiliyor .dolgu { transition-duration: 3s; }
