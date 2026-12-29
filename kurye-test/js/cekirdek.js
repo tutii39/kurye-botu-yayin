@@ -56,6 +56,58 @@
     return { rpc };
   }
 
+  /**
+   * "Bu telefondan çıkış yap" merkezde o cihazı kapatır (25.12): defter_cihaz_cikis. İnternet yoksa kayda alınır, sonra
+   * (internet gelince / açılışta) denenir. depo: { oku() → metin | null, yaz(metin | null) }. Kayıt: [{ m: merkez, a: cihaz
+   * anahtarı, z: zaman }] (kişisel bilgi yok). Yalnız bu merkezin kayıtları gönderilir; başka merkezinki dokunulmadan kalır.
+   * Başarı, merkezin reddi ya da fonksiyonun merkezde olmaması (eski merkez: bugünkü davranış) → kayıt bırakılır; yalnız
+   * internet yoksa kalır. En çok 5 kayıt, 7 günden eskisi gönderilmeden atılır. İnternet varken telefona hiçbir şey yazılmaz.
+   */
+  const CIKIS_SAKLA_MS = 7 * 864e5;
+  function cikisBekleyen({ depo, merkez, rpc, simdi = () => Date.now() }) {
+    const gecerli = (a) => typeof a === 'string' && a.length >= 32;
+    const oku = () => {
+      try { const l = JSON.parse(depo.oku() || '[]'); return Array.isArray(l) ? l.filter((x) => x && gecerli(x.a)) : []; } catch (e) { return []; }
+    };
+    const taze = (x) => simdi() - Number(x.z || 0) < CIKIS_SAKLA_MS;
+    const yaz = (l) => depo.yaz(l.length ? JSON.stringify(l) : null);
+    async function dene(a) {
+      try { await rpc('defter_cihaz_cikis', { p_anahtar: a }); return 'tamam'; } catch (e) { return e && e.cevrimdisi ? 'cevrimdisi' : 'red'; }
+    }
+    let suren = null;
+    async function gonderBir() {
+      const ilk = oku();
+      if (!ilk.length) return 0;
+      let kalan = ilk.filter(taze), gitti = 0;
+      for (const x of kalan.filter((y) => y.m === merkez)) {
+        const s = await dene(x.a);
+        if (s === 'cevrimdisi') break; // internet yok: sıra korunur, sonra
+        if (s === 'tamam') gitti++;
+        kalan = kalan.filter((y) => !(y.m === merkez && y.a === x.a));
+      }
+      // Bu arada yeni kayıt eklendiyse o da korunur
+      const simdiki = oku().filter((y) => !ilk.some((z) => z.m === y.m && z.a === y.a));
+      const son = [...kalan, ...simdiki];
+      if (son.length !== ilk.length || son.some((y, i) => y.a !== ilk[i].a || y.m !== ilk[i].m)) yaz(son);
+      return gitti;
+    }
+    return {
+      /** Çıkışta: merkeze hemen söylenir; internet yoksa kayda alınır. 'tamam' | 'cevrimdisi' | 'red' */
+      async cikis(a) {
+        if (!gecerli(a)) return 'red';
+        const s = await dene(a);
+        if (s === 'cevrimdisi') yaz([...oku().filter((x) => taze(x) && !(x.m === merkez && x.a === a)), { m: merkez, a, z: simdi() }].slice(-5));
+        return s;
+      },
+      /** Bekleyenleri gönderir (aynı anda bir kez); gönderilen sayısı */
+      gonder() {
+        if (!suren) suren = gonderBir().finally(() => { suren = null; });
+        return suren;
+      },
+      bekleyen: () => oku().filter((x) => taze(x) && x.m === merkez).length,
+    };
+  }
+
   /** Rastgele tekil kimlik (eylem kimliği, cihaz anahtarı) */
   function rastgele(bayt = 16) {
     const a = new Uint8Array(bayt);
@@ -78,9 +130,15 @@
    * İnternetsiz kuyruk. depo: { oku(): dizi, yaz(dizi) } (tarayıcıda localStorage). Kuyruktaki işlem:
    * { eylem, fn, args, siparis, tur, eklendi }. isle(): sırayla gönderir; internet yoksa durur (sıra korunur),
    * sunucu cevap verdiyse (sonuç ne olursa olsun) işlem kuyruktan çıkar ve sonucu bildirilir.
+   * Geçici cevap (29.12): 401 / 408 / 429'da iş sırasında kalır, artan aralıkla (5 sn → 5 dk) yeniden denenir; en az 12 deneme VE 1
+   * saat olduysa bırakılır (arkadakiler sonsuza kadar beklemesin). 404 en çok 3 deneme. Bırakılan: { sonuc: 'hata', vazgecildi: true }.
+   * isle({ hemen: true }): bekleme süresine bakmadan dener (çıkışta).
+   * ekle({ ..., sonra }): o ana kadar gönderilmez (teslimde konum beklenir); guncelle(eylem, args): eksik bilgiyi ekler, beklemeyi kaldırır.
    */
+  const GECICI = new Set([401, 408, 429]);
+  const kuyrukBekleme = (n) => Math.min(5000 * 2 ** (n - 1), 300000);
   function kuyruk({ depo, rpc, bildir = () => {}, simdi = () => Date.now() }) {
-    let calisiyor = false;
+    let calisiyor = false, bitis = Promise.resolve();
     const oku = () => {
       try {
         const x = depo.oku();
@@ -95,21 +153,37 @@
       l.push({ ...islem, eklendi: simdi() });
       depo.yaz(l);
     }
-    async function isle() {
+    // İş bu arada gittiyse hiçbir şey yapmaz (yeniden kuyruğa girmez)
+    function guncelle(eylem, args) {
+      depo.yaz(oku().map((x) => (x.eylem === eylem ? { ...x, args: { ...x.args, ...args }, sonra: x.deneme ? x.sonra : 0 } : x)));
+    }
+    async function isle({ hemen = false } = {}) {
       if (calisiyor) return { gonderilen: 0, bekleyen: oku().length };
       calisiyor = true;
+      let bitti;
+      bitis = new Promise((z) => { bitti = z; });
       let gonderilen = 0;
       try {
         for (;;) {
           const l = oku();
           if (!l.length) break;
-          const x = l[0];
+          const x = l[0], kalan = Number(x.sonra || 0) - simdi();
+          if (!hemen && kalan > 0 && kalan <= 300000) break; // daha uzunsa telefonun saati değişmiş: beklenmez
           let sonuc;
           try {
             sonuc = await rpc(x.fn, { ...x.args, p_eylem: x.eylem });
           } catch (e) {
             if (e && e.cevrimdisi) break; // sıra korunur, sonra tekrar
             sonuc = { sonuc: 'hata', mesaj: (e && e.message) || String(e) };
+            const durum = e && e.durum;
+            if (GECICI.has(durum) || durum === 404) {
+              const deneme = (x.deneme || 0) + 1, ilk = x.ilk || simdi();
+              if (durum === 404 ? deneme < 3 : deneme < 12 || simdi() - ilk < 3600000) {
+                depo.yaz(oku().map((y) => (y.eylem === x.eylem ? { ...y, deneme, ilk, sonra: simdi() + kuyrukBekleme(deneme) } : y)));
+                break; // sıra korunur
+              }
+              sonuc.vazgecildi = true;
+            }
           }
           depo.yaz(oku().filter((y) => y.eylem !== x.eylem));
           gonderilen += 1;
@@ -117,11 +191,18 @@
         }
       } finally {
         calisiyor = false;
+        bitti();
       }
       return { gonderilen, bekleyen: oku().length };
     }
-    return { ekle, isle, bekleyen: () => oku(), siparisIcin: (id) => oku().filter((x) => x.siparis === id) };
+    // bitince: o an süren gönderim bitince (çıkışta beklenir)
+    return { ekle, guncelle, isle, bitince: () => bitis, bekleyen: () => oku(), siparisIcin: (id) => oku().filter((x) => x.siparis === id) };
   }
+
+  // Kuyruktaki işin kuryeye gösterilen adı (çıkışta kalan / kaybolan işler; 29.12)
+  const ISLEM_ADI = { restoranda: 'Restorandayım', dukkandan_aldi: 'Paketi aldım', teslim: 'Teslim ettim', teslim_edilemedi: 'Teslim edemedim', birak: 'Paketi bıraktım', foto: 'Fiş fotoğrafı',
+    pos_aldi: 'POS\'u aldım', pos_iade: 'POS\'u iade ettim', nakit_yanit: 'Nakit cevabı', nakit_verdim: 'Parayı verdim' };
+  const islemAdi = (x) => ISLEM_ADI[x && x.tur] || 'İşlem';
 
   // ------------------------------------------------------------------ mantık
   const ODEME = { nakit: 'Nakit', kapida_kart: 'Kapıda kart', yemek_karti: 'Yemek kartı', online: 'Online ödendi', bilinmiyor: 'Ödeme bilinmiyor' };
@@ -541,6 +622,8 @@
     }
     return [...m.values()].map((b) => ({ ...b, acik: Math.max(0, b.bakiye - b.bekleyen) })).filter((b) => b.bakiye !== 0 || b.bekleyen > 0);
   }
+  /** "Parayı verdim" gönderilebilir mi: açık borç var ve işletme kimliği merkezden gelmiş (geçici "ad:" değil) */
+  const nakitVerilebilir = (b) => Boolean(b && b.acik > 0 && !String(b.dukkan_id).startsWith('ad:'));
   /** Üst şerit "İşletmelere borcum": eksi bakiye (işletme kuryeye borçlu) toplamdan düşmez */
   const nakitToplam = (l = []) => l.reduce((t, b) => t + Math.max(0, b.bakiye), 0);
   /**
@@ -564,9 +647,30 @@
   function nakitSorusu(s, nakit, bekleyen = []) {
     if (!nakitMi(s)) return false;
     if (nakit && nakit.yanitlar && nakit.yanitlar[s.id]) return false;
+    if (nakit && Array.isArray(nakit.sorulacak) && !nakit.sorulacak.includes(s.id)) return false; // borç zaten yazılı (ör. devirde ilk kuryede)
     if (bekleyen.some((x) => x.tur === 'nakit_yanit' && x.siparis === s.id)) return false;
     return tahminiDurum(s, bekleyen.filter((x) => x.siparis === s.id)) === 'yolda';
   }
+
+  /**
+   * Cevapsız nakit soruları (29.12): merkezin "sorulacak" listesi teslim edileni içermez, bu yüzden yolda sorulan sipariş
+   * cevap merkeze yazılana kadar telefonda tutulur (kimlik, işletme adı, tutar; müşteri bilgisi ve sipariş no YOK).
+   * kayit: [{ id, dukkan, tutar, z, teslim }]. Dönüş: { kayit: yeni hali, soru: şimdi sorulacak ilk kayıt | null }.
+   * Unutulur: merkezde cevap var / teslim edilmeden elinden çıktı (iptal, devir) / 3 günden eski.
+   */
+  const NAKIT_SORU_SAKLA_MS = 3 * 864e5;
+  function nakitSoruKaydi({ kayit = [], benim = [], nakit = null, bekleyen = [], simdi = Date.now() }) {
+    if (!nakit) return { kayit, soru: null };
+    const m = new Map(kayit.filter((x) => x && x.id && simdi - Number(x.z || 0) < NAKIT_SORU_SAKLA_MS).map((x) => [x.id, x]));
+    const isler = bekleyen.filter((x) => x.tur !== 'nakit_yanit' && x.tur !== 'teslim'); // teslim kuyruktayken de sorulur
+    const yolda = (s) => nakitSorusu(s, nakit, isler);
+    for (const s of benim) if (yolda(s) && !m.has(s.id)) m.set(s.id, { id: s.id, dukkan: s.dukkan, tutar: Number(s.kapida_tahsil != null ? s.kapida_tahsil : s.tutar) || 0, z: simdi });
+    const yanitlar = nakit.yanitlar || {};
+    const l = [...m.values()].filter((x) => !yanitlar[x.id] && (x.teslim || benim.some((s) => s.id === x.id && yolda(s))));
+    return { kayit: l, soru: l.find((x) => !bekleyen.some((y) => y.tur === 'nakit_yanit' && y.siparis === x.id)) || null };
+  }
+  /** Bu telefon siparişi teslim etti: listeden düşse de soru unutulmaz */
+  const nakitTeslimIsaretle = (kayit, id) => kayit.map((x) => (x.id === id ? { ...x, teslim: true } : x));
 
   /**
    * "Müşteriyi ara" (07.11): defterdeki müşteri telefonundan tel: adresi.
@@ -1022,11 +1126,11 @@
     yetenekVar, SES_AYAR, SES_SONUC, sesBicimSec, sesTur, sesBirak, sesSayac, sesSaniye, sesAd, sesYoneticisi, b64Yaz, b64Oku,
     KONUM_RIZA_METNI, KONUM_ARALIK_SN, konumRizaSorulsun, konumGonderilsin, teslimKonumuAlinsin, konumYoneticisi,
     iosSurumu, webBildirimDurumu, hashSiparis, teklifSesiCalsin, TEKLIF_SES_MS,
-    api, kuyruk, rastgele, eylemKimligi, kayitAdi, dugmeler, uyarilar, almaYazisi, odemeAdi, para, kodDuzelt, CevrimdisiHata, SunucuHata,
+    api, kuyruk, islemAdi, cikisBekleyen, rastgele, eylemKimligi, kayitAdi, dugmeler, uyarilar, almaYazisi, odemeAdi, para, kodDuzelt, CevrimdisiHata, SunucuHata,
     durumAdi, tahminiDurum, nedenDogrula, iptalUyarisi, adimYazisi, DURUM_ADI, ekranUyarilari, ekranUyarisi, gordumCagrisi,
     gosterilen, fcmAnahtari, sorguAraligi, siparisNo, bildirimYoluYazisi, varisAyari, varisDurumu, paraKutusu, GOREV_ADIM, KAYNAK_ADI, alamazNedeni, GOSTERILEN_SURE_MS, GOSTERILEN_EN_FAZLA, SORGU_ARALIK_MS,
     kartliMi, posEsigi, poslar, posSeridi, posSorusu, teklifPosUyarisi, posIadeArgs, POS_ESIK_VARSAYILAN,
     teklifSayaci, saatFarki, bitirDurumu, isletmeNotu, sonrakiHatirlatma, teklifGizli,
-    yeEki, nakitMi, nakitBorclar, nakitToplam, nakitSeridi, nakitSorusu, aramaBilgisi,
+    yeEki, nakitMi, nakitBorclar, nakitToplam, nakitSeridi, nakitVerilebilir, nakitSorusu, nakitSoruKaydi, nakitTeslimIsaretle, aramaBilgisi,
   };
 });

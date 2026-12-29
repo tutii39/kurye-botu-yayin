@@ -47,6 +47,7 @@
   --gri: #5b6472;          --gri-zemin: #f1f3f7;     --gri-yazi: #374151;
   /* beyaz yazılı dolu zemin (düğme, tutamak, rozet) */
   --marka-dolgu: #1d5fd1; --yesil-dolgu: #15803d; --kirmizi-dolgu: #b42318;
+  --turuncu-dolgu: #f59e0b; --turuncu-dolgu-yazi: #1f1300; /* dolu turuncu şerit (POS sende, nakit borç): iki temada aynı, koyu yazı */
   /* biçim */
   --yazi-ailesi: Inter, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -65,7 +66,7 @@
   --yazi: #e7ecf3; --ikinci: #9aa4b2; --ucuncu: #c3cad5;
   --marka: #6b9cf2;   --marka-zemin: #14264a; --marka-yazi: #a9c4f7; --marka-kenar: #2b4a85; --marka-koyu: #8fb2f5;
   --yesil: #3dbe7a;   --yesil-zemin: #0f2a1c; --yesil-yazi: #7ee2a8;
-  --turuncu: #e0a33a; --turuncu-zemin: #2d2209; --turuncu-yazi: #f3c672; --turuncu-kenar: #5c4515; --turuncu-metin: #e8b04f;
+  --turuncu: #e0a33a; --turuncu-zemin: #2d2209; --turuncu-yazi: #f3c672; --turuncu-kenar: #5c4515; --turuncu-metin: #e8b04f; --turuncu-dolgu: #f59e0b; --turuncu-dolgu-yazi: #1f1300;
   --kirmizi: #f2726a; --kirmizi-zemin: #351513; --kirmizi-yazi: #fca7a0; --kirmizi-kenar: #6e2a24;
   --gri: #9aa4b2;     --gri-zemin: #1d2638;   --gri-yazi: #c3cad5;
   --marka-dolgu: #1d5fd1; --yesil-dolgu: #15803d; --kirmizi-dolgu: #b42318; /* beyaz yazı AA: açık temadaki dolgular */
@@ -81,7 +82,7 @@
     --yazi: #e7ecf3; --ikinci: #9aa4b2; --ucuncu: #c3cad5;
     --marka: #6b9cf2;   --marka-zemin: #14264a; --marka-yazi: #a9c4f7; --marka-kenar: #2b4a85; --marka-koyu: #8fb2f5;
     --yesil: #3dbe7a;   --yesil-zemin: #0f2a1c; --yesil-yazi: #7ee2a8;
-    --turuncu: #e0a33a; --turuncu-zemin: #2d2209; --turuncu-yazi: #f3c672; --turuncu-kenar: #5c4515; --turuncu-metin: #e8b04f;
+    --turuncu: #e0a33a; --turuncu-zemin: #2d2209; --turuncu-yazi: #f3c672; --turuncu-kenar: #5c4515; --turuncu-metin: #e8b04f; --turuncu-dolgu: #f59e0b; --turuncu-dolgu-yazi: #1f1300;
     --kirmizi: #f2726a; --kirmizi-zemin: #351513; --kirmizi-yazi: #fca7a0; --kirmizi-kenar: #6e2a24;
     --gri: #9aa4b2;     --gri-zemin: #1d2638;   --gri-yazi: #c3cad5;
     --marka-dolgu: #1d5fd1; --yesil-dolgu: #15803d; --kirmizi-dolgu: #b42318;

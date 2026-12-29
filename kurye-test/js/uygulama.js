@@ -46,12 +46,30 @@
   const merkezIsaretle = () => { if (!yerel.al('jt_merkez') && yerel.al('jt_anahtar') === anahtar) yerel.yaz('jt_merkez', AYAR.merkez); };
   let anahtar = yerel.al('jt_anahtar');
   let rol = yerel.al('jt_rol') || 'kurye'; // 'kurye' | 'yonetici' (yönetici: panel yöneticisinin uyarı telefonu, sipariş almaz)
-  const OTURUM_KAYITLARI = ['jt_anahtar', 'jt_merkez', 'jt_ad', 'jt_kuyruk', 'jt_rol', 'jt_iptal_goruldu', 'jt_uyari_goruldu', 'jt_pos_soruldu', 'jt_sihirbaz_tamam'];
+  const OTURUM_KAYITLARI = ['jt_anahtar', 'jt_merkez', 'jt_ad', 'jt_kuyruk', 'jt_rol', 'jt_iptal_goruldu', 'jt_uyari_goruldu', 'jt_pos_soruldu', 'jt_sihirbaz_tamam', 'jt_nakit_bekleyen'];
   const oturumKayitlariniSil = () => { for (const k of OTURUM_KAYITLARI) yerel.yaz(k, null); };
   const baskaMerkezKaydi = Boolean(anahtar) && !kayitBuMerkezin();
   if (baskaMerkezKaydi) { anahtar = null; rol = 'kurye'; }
   const api = () => C.api({ merkez: AYAR.merkez, anahtar: AYAR.anahtar });
   const rpc = (fn, args) => api().rpc(fn, args);
+  // Çıkışta merkezde bu cihaz kapanır (25.12, defter_cihaz_cikis): Android'de FCM bildirimi bu telefona gitmesin. İnternet yoksa
+  // sonra denenir (açılışta / internet gelince). Fonksiyon merkezde yoksa sessizce geçilir: bugünkü davranış.
+  const cikisY = C.cikisBekleyen({ depo: { oku: () => yerel.al('jt_cikis_bekleyen'), yaz: (v) => yerel.yaz('jt_cikis_bekleyen', v) }, merkez: AYAR.merkez, rpc });
+
+  // Merkeze ulaşmadan kaybolan işler (29.12): merkez bu telefonu kapattıysa ya da kuyruk vazgeçtiyse; kurye görsün diye
+  // jt_kayip'te tutulur (iş adı, işletme adı, saat; müşteri bilgisi ve sipariş no YOK), "Gördüm"e kadar çıkıştan sonra da kalır.
+  const CIHAZ_KAPALI = /cihaz tanimli degil/;
+  const kayipOku = () => { try { const l = JSON.parse(yerel.al('jt_kayip') || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } };
+  function kayipEkle(isler) {
+    const yeni = isler.map((x) => ({ ad: C.islemAdi(x), dukkan: x.dukkan || ((liste.benim || []).find((s) => s.id === x.siparis) || {}).dukkan || '', z: x.eklendi || Date.now() }));
+    if (yeni.length) yerel.yaz('jt_kayip', JSON.stringify([...kayipOku(), ...yeni].slice(-50)));
+    kayipCiz();
+  }
+  function kayipCiz() {
+    const l = kayipOku();
+    $('kayipKutu').classList.toggle('hidden', !l.length);
+    $('kayipListe').innerHTML = l.map((x) => `<div class="satirK"><div class="sol"><b>${esc(x.ad)}</b><small>${esc([x.dukkan, saatYaz(x.z)].filter(Boolean).join(' · '))}</small></div></div>`).join('');
+  }
 
   const kuyruk = C.kuyruk({
     depo: { oku: () => JSON.parse(yerel.al('jt_kuyruk') || '[]'), yaz: (l) => yerel.yaz('jt_kuyruk', JSON.stringify(l)) },
@@ -59,7 +77,10 @@
     bildir: (islem, sonuc) => {
       const ne = C.adimYazisi(sonuc);
       if (ne) mesaj(false, ne);
+      if (sonuc && sonuc.sonuc === 'hata' && (sonuc.vazgecildi || CIHAZ_KAPALI.test(sonuc.mesaj))) kayipEkle([islem]);
       if (islem.tur === 'foto') fotolar.delete(islem.siparis);
+      if (islem.tur === 'teslim' && sonuc && sonuc.sonuc === 'tamam') nakitKayitYaz(C.nakitTeslimIsaretle(nakitKayitOku(), islem.siparis));
+      if (islem.tur === 'nakit_yanit') nakitCevapSonucu(islem.siparis, sonuc);
     },
   });
 
@@ -276,7 +297,7 @@
     if ((liste.benim || []).some((x) => x.id === id)) { secili = id; sekmeSec('gorev'); gorevCiz(); return; }
     const yeniler = ozet.mesaide ? liste.yeni || [] : [];
     const i = yeniler.findIndex((x) => x.id === id);
-    if (i >= 0) { gecilen.delete(id); teklifElle = true; teklifSira = i; teklifCalinan = null; teklifCiz(); gorevCiz(); }
+    if (i >= 0) { gecilen.delete(id); teklifElle = true; teklifSira = i; teklifKimlik = id; havuzdan = null; teklifCalinan = null; teklifCiz(); gorevCiz(); }
     // iptal / uyarı: tam ekran uyarı kendiliğinden açılır (ozet); başkası aldıysa liste güncel haliyle kalır
   }
   window.addEventListener('hashchange', () => { const id = C.hashSiparis(location.hash); if (id) { acilacakSiparis = id; yenile(); } });
@@ -795,6 +816,7 @@
     if (sekme === 'bugun') { bugunCiz(); seritSigdir(); }
     iptalCiz();
     varisBekleyeniAc();
+    nakitSoruGerekirse();
     sesCiz();
   }
 
@@ -827,16 +849,14 @@
     const benim = liste.benim || [], bekleyen = kuyruk.bekleyen();
     $('rozetGorev').textContent = String(benim.length);
     $('rozetGorev').classList.toggle('hidden', !benim.length);
-    const yeniSayi = ozet && ozet.mesaide ? (liste.yeni || []).length : 0;
-    const teklifAcik = !$('teklifEkran').classList.contains('hidden');
     const ust = [];
     const s = benim.find((x) => x.id === secili) || benim[0] || null;
     secili = s ? s.id : null;
+    havuzCiz();
     if (benim.length > 1) {
       const yer = ['dükkâna', 'dükkânda', 'teslime'];
       ust.push(`<div class="paket-sec">${benim.map((x) => `<button type="button" aria-pressed="${x.id === secili}" data-paket="${esc(x.id)}">${esc(x.mahalle || x.dukkan)}<small>${yer[C.GOREV_ADIM[C.tahminiDurum(x, bekleyen.filter((b) => b.siparis === x.id))]] || ''} · ${esc(C.siparisNo(x))}</small></button>`).join('')}</div>`);
     }
-    if (yeniSayi && !teklifAcik) ust.push(`<button class="yeni-is" type="button" data-teklif-ac="1"><span>${benim.length ? 'Yeni sipariş teklifi' : 'Bekleyen teklif'}</span><b class="sayi">${yeniSayi}</b></button>`);
     // POS iadesi (06.11): o işletmenin kartlı siparişleri bittiyse görev; paket yoksa ana kart, varsa görevin üstünde
     const iadeler = rol === 'kurye' ? posListesi().filter((p) => !p.bekleyen.length) : [];
     const iadeHtml = iadeler.map((p) => posIadeKarti(p, C.posEsigi(ozet))).join('');
@@ -850,10 +870,97 @@
       yaz($('benim'), ozet && !ozet.mesaide
         ? `<div class="bos-alan"><div class="nabiz sonuk">${IK.gorev}</div><h2>Vardiya kapalı</h2><p>Sipariş almak için vardiyaya başla.${ozet.bugun ? `<br>Bugün ${esc(ozet.bugun.teslim)} teslim yaptın.` : ''}</p></div>
            <div class="alt">${eylemDugmesi('Vardiyaya başla', 'mesai', '')}</div>`
+        : havuzYeni().length ? '<div class="bos-alan"><p>Almak için havuzdaki siparişe dokun.</p></div>'
         : `<div class="bos-alan"><div class="nabiz">${IK.gorev}</div><h2>Sipariş bekleniyor</h2><p>Yeni sipariş gelince telefon çalar ve tam ekran teklif açılır.</p></div>`);
       return;
     }
     yaz($('benim'), gorevKarti(s, bekleyen.filter((x) => x.siparis === s.id), benim) + iadeHtml + nakitHtml);
+    seritSigdirKart();
+  }
+
+  // ------------------------------------------------------------------ havuz (27.12): alınmayı bekleyen siparişler (liste.yeni)
+  // Satıra dokununca o siparişin bugünkü teklif ekranı açılır; listeden doğrudan ALINMAZ. "Şimdi değil" denen de listede kalır.
+  // Satırlar kimliğiyle yerinde kalır (yeniden yaratılmaz); parmak listedeyken güncelleme bekler, dokunuş boşa / yanlış satıra gitmez.
+  const havuzYeni = () => (rol === 'kurye' && ozet && ozet.mesaide ? liste.yeni || [] : []);
+  /** "12 dk'dır bekliyor" (sipariş merkeze düştüğünden beri; simdi: merkez saati) */
+  const havuzDk = (s, simdi) => { const t = Date.parse(s.olusturma); return Number.isFinite(t) ? Math.max(0, Math.floor((simdi - t) / 60000)) : null; };
+  function havuzBekleme(s, simdi) {
+    const dk = havuzDk(s, simdi);
+    if (dk == null) return '';
+    return dk < 1 ? 'yeni düştü' : `${dk} dk'dır bekliyor`;
+  }
+  /** Bekleme uyarısı (29.12): 10 dk ve üstü turuncu "uzadı", 20 dk ve üstü kırmızı "çok uzadı". Yalnız görünüm; renk tek başına kalmaz */
+  const havuzUyari = (dk) => (dk == null || dk < 10 ? null : dk < 20 ? { renk: 'turuncu', yazi: 'uzadı' } : { renk: 'kirmizi', yazi: 'çok uzadı' });
+  /** Satırlar: en uzun bekleyen üstte. SADECE listede görünen alanlar (müşteri adı / telefonu / açık adres buraya hiç girmez). */
+  function havuzSatirlari(yeni, simdi) {
+    const an = (s) => { const t = Date.parse(s.olusturma); return Number.isFinite(t) ? t : Infinity; };
+    return (yeni || []).map((s, i) => ({ s, i, t: an(s) })).sort((a, b) => (a.t === b.t ? a.i - b.i : a.t - b.t)).map(({ s }) => ({
+      id: s.id, dukkan: s.dukkan || 'İşletme', mahalle: s.mahalle || 'Mahalle bilinmiyor', tutar: C.para(C.paraKutusu(s).tutar), odeme: C.odemeAdi(s.odeme),
+      nakit: s.odeme === 'nakit', no: C.siparisNo(s), bekleme: havuzBekleme(s, simdi), dk: havuzDk(s, simdi), uyari: havuzUyari(havuzDk(s, simdi)),
+    }));
+  }
+  /** Şerit yazısı (29.12): "Havuz (7) · en eskisi 25 dk". satirlar: havuzSatirlari (en uzun bekleyen başta) */
+  function havuzSeridi(satirlar) {
+    if (!satirlar.length) return '';
+    const dk = satirlar[0].dk;
+    return `Havuz (${satirlar.length})${dk == null ? '' : dk < 1 ? ' · yeni düştü' : ` · en eskisi ${dk} dk`}`;
+  }
+  let havuzParmak = 0; // parmağın listeye bastığı an (ms); 0 = basılı değil
+  const havuzSatirHtml = (x) => `<span class="sol"><b>${esc(x.dukkan)}</b><span class="mah">${esc(x.mahalle)}</span><small>${x.uyari ? `<span class="bek ${x.uyari.renk}">${esc(x.bekleme)} · ${esc(x.uyari.yazi)}</span> ${esc(x.no)}` : esc([x.bekleme, x.no].filter(Boolean).join(' · '))}</small></span>
+    <span class="sag"><b class="sayi${x.nakit ? ' nakit-yazi' : ''}">${esc(x.tutar)}</b><small>${esc(x.odeme)}</small></span>`;
+  /** Şerit varken görev kartı ekrana sığmıyorsa kart sıkışır: şerit, görev düğmesini aşağı itmesin (dar ekran, uzun dükkân adı, uyarı şeritleri) */
+  function seritSigdirKart() {
+    const p = $('sGorev');
+    p.classList.remove('havuz-sik');
+    if (p.classList.contains('havuz-dolu') && $('benim').offsetTop + $('benim').offsetHeight > p.offsetTop + p.clientHeight) p.classList.add('havuz-sik');
+  }
+  function havuzCiz() {
+    if (surukle || (havuzParmak && Date.now() - havuzParmak < 5000)) return; // kaydırma / dokunma sürüyor: saniyelik() yeniden dener
+    const el = $('havuz'), panel = $('sGorev'), acik = rol === 'kurye' && Boolean(ozet && ozet.mesaide), altta = acik && (liste.benim || []).length > 0;
+    el.classList.toggle('hidden', !acik);
+    // Paket alındı / bitti: yerleşim değişir, ekran başa döner (kurye listeyi kaydırmışken aldıysa görev kartı yarım görünmesin)
+    const degisti = panel.classList.contains('havuz-altta') !== altta;
+    panel.classList.toggle('havuz-altta', altta);
+    if (degisti) panel.scrollTop = 0;
+    const satirlar = acik ? havuzSatirlari(havuzYeni(), Date.now() + saatSapma) : [], dolu = altta && satirlar.length > 0;
+    // Şerit kapanıp açılınca kaydırılmış ekran oynamasın: görünen satır yoksa görev kartının yeri korunur
+    const kartOnce = altta && panel.scrollTop > 0 ? $('benim').getBoundingClientRect().top : null;
+    $('havuzSerit').classList.toggle('hidden', !dolu);
+    panel.classList.toggle('havuz-dolu', dolu);
+    const serit = dolu ? havuzSeridi(satirlar) : '';
+    if ($('havuzSeritYazi').textContent !== serit) $('havuzSeritYazi').textContent = serit;
+    seritSigdirKart();
+    if (kartOnce != null) panel.scrollTop += $('benim').getBoundingClientRect().top - kartOnce;
+    if (altta && el.previousElementSibling !== $('benim')) panel.insertBefore(el, $('benim').nextSibling);
+    else if (!altta && el.nextElementSibling !== $('benim')) panel.insertBefore(el, $('benim'));
+    if (!acik) return;
+    const kutu = $('havuzListe'), neden = C.alamazNedeni(ozet, { cevrimdisi });
+    yaz($('havuzBas'), satirlar.length ? `<h2>Havuz (${satirlar.length})</h2>${neden ? `<p class="neden" role="note">${esc(neden)}</p>` : ''}`
+      : `<p class="havuz-bos">Havuz boş${cevrimdisi ? ' · internet yok, güncellenemiyor' : ''}</p>`);
+    // Kayma olmasın: ekranda görünen ilk (kalacak) satırın yeri, güncellemeden sonra da aynı kalır
+    const kalan = new Set(satirlar.map((x) => x.id)), ust = panel.getBoundingClientRect().top;
+    const capa = panel.scrollTop > 0 ? [...kutu.children].find((b) => kalan.has(b.dataset.havuz) && b.getBoundingClientRect().bottom > ust) : null;
+    const once = capa ? capa.getBoundingClientRect().top : 0;
+    const eski = new Map([...kutu.children].map((b) => [b.dataset.havuz, b]));
+    for (const [id, b] of eski) if (!kalan.has(id)) b.remove();
+    satirlar.forEach((x, i) => {
+      let b = eski.get(x.id);
+      if (!b) { b = document.createElement('button'); b.type = 'button'; b.className = 'havuz-satir'; b.dataset.havuz = b.dataset.teklifAc = x.id; }
+      yaz(b, havuzSatirHtml(x));
+      if (kutu.children[i] !== b) kutu.insertBefore(b, kutu.children[i] || null);
+    });
+    if (capa) panel.scrollTop += capa.getBoundingClientRect().top - once;
+  }
+  for (const ad of ['havuz', 'havuzSerit']) $(ad).addEventListener('pointerdown', () => { havuzParmak = Date.now(); });
+  /** Şeride dokunuldu: ekran havuz başlığına iner (hiçbir şey açılmaz, alınmaz) */
+  const havuzaIn = () => { const p = $('sGorev'); p.scrollTop += $('havuz').getBoundingClientRect().top - p.getBoundingClientRect().top - 4; };
+  // Dokunuşun "click"i parmak kalktıktan hemen sonra gelir: liste ondan sonra güncellenir
+  for (const ad of ['pointerup', 'pointercancel']) document.addEventListener(ad, () => { const p = havuzParmak; if (p) setTimeout(() => { if (havuzParmak === p) { havuzParmak = 0; havuzCiz(); } }, 350); });
+  function havuzdanAc(id) {
+    const i = havuzYeni().findIndex((x) => x.id === id);
+    if (i < 0) { havuzParmak = 0; mesaj(false, 'Bu sipariş artık havuzda değil.'); gorevCiz(); return; }
+    teklifElle = true; teklifSira = i; havuzdan = id;
+    teklifCiz(); gorevCiz();
   }
 
   function gorevKarti(s, bekleyen, benim) {
@@ -941,18 +1048,33 @@
   }
 
   // ------------------------------------------------------------------ yeni sipariş teklifi (tam ekran)
-  // Alınabilir ve "Şimdi değil" denmemiş teklif varsa kendiliğinden açılır. "Bekleyen teklif"e basınca hepsi gezilir.
+  // Alınabilir ve "Şimdi değil" denmemiş teklif varsa kendiliğinden açılır. Havuzdaki satıra basınca o teklif açılır, hepsi gezilir.
   // 07.11: "Şimdi değil" kalıcı değil: telefonun bir sonraki çaldığı ana kadar (merkezin tekrar aralığı) gizli kalır
   const gecilen = new Map(); // sipariş → "Şimdi değil" anı (merkez saatiyle ms)
   let teklifElle = false, teklifSira = 0;
+  // 29.12: ekrandaki teklif SIRAYLA değil sipariş kimliğiyle tutulur (öne yeni sipariş gelse de ekrandaki değişmez). Ekrandaki havuzdan
+  // çıkıp yerine başkası gelirse kısa süre "al" sayılmaz: parmak eski teklife iniyordu.
+  const TEKLIF_DEGISTI_MS = 800;
+  let teklifKimlik = null, teklifDegisti = 0;
+  let havuzdan = null; // havuzdan açılan teklif: liste değişse de ekranda O sipariş kalır; havuzdan çıkarsa ekran kapanır
   const gizliMi = (s) => C.teklifGizli(s, gecilen.get(s.id), Date.now() + saatSapma);
   function teklifCiz() {
     const yeniler = ozet && ozet.mesaide ? liste.yeni || [] : [];
     const neden = C.alamazNedeni(ozet, { cevrimdisi });
+    if (!teklifElle) havuzdan = null;
+    else if (havuzdan) {
+      const i = yeniler.findIndex((s) => s.id === havuzdan);
+      if (i >= 0) teklifSira = i;
+      else { teklifElle = false; havuzdan = null; if (ozet && ozet.mesaide && !alinan) mesaj(false, 'Bu sipariş artık havuzda değil.'); }
+    }
     const gosterilen = teklifElle ? yeniler : neden ? [] : yeniler.filter((s) => !gizliMi(s));
     if (!gosterilen.length) teklifElle = false;
+    const ayni = teklifKimlik && !havuzdan ? gosterilen.findIndex((s) => s.id === teklifKimlik) : -1;
+    if (ayni >= 0) teklifSira = ayni;
     teklifSira = Math.max(0, Math.min(teklifSira, gosterilen.length - 1));
     const simdiki = gosterilen[teklifSira];
+    if (simdiki && teklifKimlik && simdiki.id !== teklifKimlik && !yeniler.some((s) => s.id === teklifKimlik)) teklifDegisti = Date.now();
+    teklifKimlik = simdiki ? simdiki.id : null;
     const V = C.varisAyari(ozet), n = gosterilen.length;
     const P = posListesi();
     yaz($('yeni'), yeniler.map((s) => {
@@ -999,6 +1121,7 @@
     webSesGuncelle(); // teklif sesi 30 sn'de durur
     varislariGuncelle();
     halkalariGuncelle();
+    if (anahtar && rol === 'kurye') havuzCiz(); // bekleme dakikaları; parmak listedeyken ertelenen güncelleme
   }
   function halkalariGuncelle() {
     if ($('teklifEkran').classList.contains('hidden')) return;
@@ -1100,7 +1223,7 @@
       k.classList.add('tamam');
       titret(40);
       const { kaydir: tur, siparis } = k.dataset;
-      setTimeout(() => { if (tur === 'mesai') mesaiDegistir(); else islem(tur, siparis); }, 150);
+      setTimeout(() => { if (tur === 'mesai') mesaiDegistir(true); else islem(tur, siparis); }, 150);
     } else {
       k.classList.add('donuyor');
       const t = k.querySelector('.tutamak'), iz = k.querySelector('.iz');
@@ -1239,13 +1362,29 @@
   const nakitListesi = () => C.nakitBorclar(nakit, kuyruk.bekleyen());
   // Siparişin işletme kimliği: merkezin borç listesinde aynı adlı işletme (kuyruktaki cevap için; yoksa ad ile)
   const dukkanKimligi = (ad) => { const b = ((nakit && nakit.borclar) || []).find((x) => x.dukkan === ad); return b ? b.dukkan_id : null; };
+  // 29.12: "soruldu" işareti soru AÇILINCA değil CEVAPLANINCA konur. Cevapsız sorular telefonda (jt_nakit_bekleyen) kalır;
+  // uygulama kapanıp açılınca ve teslimden sonra yeniden sorulur (C.nakitSoruKaydi). Başka pencere açıkken araya girmez.
+  const nakitKayitOku = () => { try { const l = JSON.parse(yerel.al('jt_nakit_bekleyen') || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } };
+  const nakitKayitYaz = (l) => yerel.yaz('jt_nakit_bekleyen', l.length ? JSON.stringify(l) : null);
+  const NAKIT_ENGEL = [...KONUM_ENGEL, 'konumEkran'];
+  function nakitSoruGerekirse() {
+    if (!anahtar || rol !== 'kurye' || !ozet || !nakit) return;
+    const eski = nakitKayitOku(), sorulmamis = (x) => !nakitSorulan.has(x.id);
+    const r = C.nakitSoruKaydi({ kayit: eski.filter(sorulmamis), benim: (liste.benim || []).filter(sorulmamis), nakit, bekleyen: kuyruk.bekleyen() });
+    nakitKayitYaz([...r.kayit, ...eski.filter((x) => nakitSorulan.has(x.id))]); // cevabı yolda olan durur: reddedilirse yeniden sorulur
+    if (!r.soru || surukle || !NAKIT_ENGEL.every((k) => $(k).classList.contains('hidden'))) return;
+    const s = !r.soru.teslim && (liste.benim || []).find((x) => x.id === r.soru.id);
+    nakitSoruAc(s || { id: r.soru.id, dukkan: r.soru.dukkan, kapida_tahsil: r.soru.tutar, teslimEdildi: true });
+  }
+  /** Cevabın merkezdeki sonucu: yazıldıysa soru biter; hata ise "soruldu" geri alınır, yeniden sorulur */
+  function nakitCevapSonucu(id, sonuc) {
+    if (sonuc && sonuc.sonuc === 'hata') { nakitSorulan.delete(id); nakitSorulanYaz(); } else nakitKayitYaz(nakitKayitOku().filter((x) => x.id !== id));
+  }
   function nakitSoruAc(s) {
-    nakitSorulan.add(s.id);
-    nakitSorulanYaz();
     const tutar = Number(s.kapida_tahsil != null ? s.kapida_tahsil : s.tutar) || 0;
     nakitSoru = { siparis: s.id, dukkan: s.dukkan, dukkan_id: dukkanKimligi(s.dukkan), tutar };
-    $('nakitEtiket').textContent = `Kapıda nakit · ${C.siparisNo(s)}`;
-    $('nakitBaslik').textContent = `Bu siparişin parasını (${C.para(tutar)}) işletmeye şimdi verdin mi?`;
+    $('nakitEtiket').textContent = `Kapıda nakit · ${s.teslimEdildi ? 'teslim edildi' : C.siparisNo(s)}`;
+    $('nakitBaslik').textContent = `Bu siparişin parasını (${C.para(tutar)}) işletmeye ${s.teslimEdildi ? '' : 'şimdi '}verdin mi?`;
     $('nakitBilgi').textContent = `${s.dukkan}: vermediysen borcun olarak yazılır; parayı verince "Parayı verdim"i kaydırırsın.`;
     $('nakitKutu').classList.remove('hidden');
   }
@@ -1254,6 +1393,8 @@
     const q = nakitSoru;
     nakitKapat();
     if (!q) return;
+    nakitSorulan.add(q.siparis);
+    nakitSorulanYaz();
     kuyruk.ekle({ eylem: C.eylemKimligi(), fn: 'defter_nakit_yanit', args: { p_siparis: q.siparis, p_verdi: Boolean(verdi) }, siparis: q.siparis, tur: 'nakit_yanit',
       verdi: Boolean(verdi), tutar: q.tutar, dukkan: q.dukkan, dukkan_id: q.dukkan_id });
     mesaj(true, verdi ? 'Peşin verildi: borç yok.' : `${C.yeEki(q.dukkan)} ${C.para(q.tutar)} borcun yazıldı.`);
@@ -1274,12 +1415,12 @@
       <div class="ne-yap">Parayı işletmeye ver</div>
       <div class="yer">${esc(b.dukkan)}</div>
       <div class="not">Borcun ${esc(C.para(b.bakiye))}${b.itirazli > 0 ? ` · ${esc(C.para(b.itirazli))} anlaşmazlık (yönetici çözecek)` : ''}${b.bekleyen - (b.itirazli || 0) > 0 ? ` · ${esc(C.para(b.bekleyen - (b.itirazli || 0)))} onay bekliyor` : ''}</div>
-      <div class="alt">${kaydirici('Parayı verdim', 'nakit_verdim', b.dukkan_id, true)}</div>
+      <div class="alt">${C.nakitVerilebilir(b) ? kaydirici('Parayı verdim', 'nakit_verdim', b.dukkan_id, true) : '<div class="not">İnternet gelip borç merkeze yazılınca "Parayı verdim" açılır.</div>'}</div>
     </section>`;
   }
   function nakitVerdim(id) {
     const b = nakitListesi().find((x) => x.dukkan_id === id);
-    if (!b || b.acik <= 0) return;
+    if (!C.nakitVerilebilir(b)) return;
     kuyruk.ekle({ eylem: C.eylemKimligi(), fn: 'defter_nakit_verdim', args: { p_dukkan: id }, tur: 'nakit_verdim', dukkan: b.dukkan, dukkan_id: id });
     nakitAcik = null;
     mesaj(true, `${C.para(b.acik)} bildirildi · ${b.dukkan} onaylayınca borç kapanır`);
@@ -1344,6 +1485,7 @@
       mesaj(false, e.cevrimdisi ? 'İnternet yok — gecikme bildirilemedi.' : 'Gecikme bildirilemedi: ' + e.message);
     }
     await yenile();
+    b.disabled = false; // ekran değişmediyse yeniden çizilmez, düğme kapalı kalırdı (29.12)
   }
 
   // ------------------------------------------------------------------ vardiyayı bitir (özet + 1 sn basılı tut)
@@ -1475,7 +1617,9 @@
 
   // ------------------------------------------------------------------ işlemler
   const eskiMerkez = (e) => /Could not find the function|PGRST202|does not exist/.test(String(e && e.message));
+  let alinan = null; // cevabı beklenen alma: sonucu al() yazar, "artık havuzda değil" onun üstüne yazılmaz
   async function al(id, dk) {
+    alinan = id;
     document.querySelectorAll(`[data-al="${CSS.escape(id)}"]`).forEach((b) => { b.disabled = true; });
     try {
       // Alma kuyruğa alınmaz: internet yoksa alınamaz (alma o anki duruma göre bir yarış)
@@ -1494,7 +1638,8 @@
     } catch (e) {
       mesaj(false, e.cevrimdisi ? 'İnternet yok — alınamadı.' : 'Alınamadı: ' + e.message);
     }
-    await yenile();
+    try { await yenile(); } finally { alinan = null; }
+    if (!C.alamazNedeni(ozet, { cevrimdisi })) document.querySelectorAll(`[data-al="${CSS.escape(id)}"]`).forEach((b) => { b.disabled = false; }); // alınamadıysa (29.12)
   }
 
   function konum() {
@@ -1511,25 +1656,27 @@
       $('fotoGirdi').click();
       return;
     }
-    if (tur === 'mesai') return mesaiDegistir(); // 10.11: "Vardiyaya başla" tek dokunuş
+    if (tur === 'mesai') return mesaiDegistir(true); // 10.11: "Vardiyaya başla" tek dokunuş
     if (tur === 'teslim_edilemedi') return nedenAc(id);
     if (tur === 'pos_iade') return posIade(id); // id = POS anahtarı
     if (tur === 'nakit_verdim') return nakitVerdim(id); // id = işletme kimliği
     const sip = (liste.benim || []).find((x) => x.id === id);
     const posOnce = tur === 'teslim' ? posListesi().find((p) => p.siparisler.includes(id)) : null;
     const args = { p_siparis: id };
-    let fn = 'defter_durum';
+    const eylem = C.eylemKimligi();
+    let fn = 'defter_durum', konumIsi = null;
     if (tur === 'restoranda' || tur === 'dukkandan_aldi' || tur === 'birak') args.p_tur = tur;
     if (tur === 'birak' && !confirm('Paketi bırakıyorsunuz: sipariş diğer kuryelere tekrar düşer. Emin misiniz?')) return;
     if (tur === 'teslim') {
+      if (kuyruk.siparisIcin(id).some((x) => x.tur === 'teslim')) return; // ikinci dokunuş: teslim zaten kuyrukta
       args.p_tur = 'teslim';
       args.p_istemci_zamani = new Date().toISOString();
       // sadece uygulama açıkken, teslim anında (adres sözlüğü için). 03.12: merkezde konum rızası varsa (harita) sadece
       // rızası olan kuryede alınır (K-12; merkez de yazmaz). Merkezde harita yoksa bugünkü gibi.
-      const k = C.teslimKonumuAlinsin(konumY.destek() ? konumY.durum() : null) ? await konum() : null;
-      if (k) Object.assign(args, { p_lat: k.latitude, p_lng: k.longitude, p_dogruluk: k.accuracy });
+      // 29.12: teslim ÖNCE kuyruğa girer, konum gelince eklenir; gelmezse 7 sn sonra konumsuz gider (uygulama kapansa da kaybolmaz)
+      konumIsi = C.teslimKonumuAlinsin(konumY.destek() ? konumY.durum() : null) && navigator.geolocation ? konum() : null;
     }
-    kuyruk.ekle({ eylem: C.eylemKimligi(), fn, args, siparis: id, tur });
+    kuyruk.ekle({ eylem, fn, args, siparis: id, tur, ...(konumIsi ? { sonra: Date.now() + 7000 } : {}) });
     ciz();
     // POS (06.11): kartlı siparişte paketi alınca soru; teslimde o POS'un son paketiyse "geri götür" hatırlatması
     if (tur === 'dukkandan_aldi' && sip && C.kartliMi(sip) && !posSorulan.has(id)) posSoruAc(sip);
@@ -1538,6 +1685,10 @@
     if (tur === 'teslim' && posOnce) {
       const p = posListesi().find((x) => x.anahtar === posOnce.anahtar);
       if (p && !p.bekleyen.length) posHatirlat(p);
+    }
+    if (konumIsi) {
+      const k = await konumIsi;
+      kuyruk.guncelle(eylem, k ? { p_lat: k.latitude, p_lng: k.longitude, p_dogruluk: k.accuracy } : {});
     }
     await yenile();
   }
@@ -1576,25 +1727,29 @@
     });
   }
 
-  async function mesaiDegistir() {
+  // hedef: true = başla, false = bitir ("şimdikinin tersi" değil: öbür telefon değiştirdiyse yanlış yöne gitmesin; 29.12)
+  async function mesaiDegistir(hedef) {
     const onceki = Boolean(ozet && ozet.mesaide);
     try {
-      const r = await rpc('defter_mesai', { p_anahtar: anahtar, p_mesaide: !(ozet && ozet.mesaide) });
+      const r = await rpc('defter_mesai', { p_anahtar: anahtar, p_mesaide: hedef });
       // Merkez de reddeder (07.11): POS sendeyken vardiya bitmez
       if (r && r.sonuc === 'pos_sende') mesaj(false, `Önce ${(r.dukkanlar || []).join(', ') || 'işletme'}'nin POS'unu iade et. POS sendeyken vardiya bitmez.`);
     } catch (e) {
       mesaj(false, e.cevrimdisi ? 'İnternet yok.' : e.message);
     }
     await yenile();
+    document.querySelectorAll('.eylem[data-islem="mesai"]').forEach((b) => { b.disabled = false; }); // istek gitmediyse ekran değişmez (29.12)
     // Web (iPhone, 09.11): telefon zili soramayız; vardiya açılınca hatırlatılır
     if (!onceki && ozet && ozet.mesaide && rol === 'kurye' && androidDegil()) mesaj(true, 'Vardiya açık · zil açık, Odak (Rahatsız Etme) kapalı olsun.');
   }
 
   // otomatik: true = merkez cihazı kapatmış; 'silindi' = kurye hesabını sildi (15.12). İkisinde de soru sorulmaz.
   function cikis(otomatik) {
-    if (!otomatik && !confirm('Bu telefondan çıkış yapılsın mı? Tekrar girmek için yöneticinizden yeni kod gerekir.')) return;
+    if (otomatik && kuyruk.bekleyen().length && yerel.al('jt_anahtar') === anahtar && kayitBuMerkezin()) kayipEkle(kuyruk.bekleyen());
     // Web bildirimi (09.11): bu cihazın aboneliği merkezde kapatılır (otomatik çıkışta cihaz zaten kapalı)
     if (!otomatik && anahtar && pushAyar && pushAyar.abone) rpc('defter_kurye_push_sil', { p_anahtar: anahtar }).catch(() => {});
+    // 25.12: merkezde yalnız BU cihaz kapanır (FCM jetonu silinir). Aynı kuryenin öbür telefonu, paketleri, vardiyası aynen.
+    if (!otomatik && anahtar) cikisY.cikis(anahtar).catch(() => {});
     pushAyar = null;
     webDurum = null;
     swAyarYaz(false);
@@ -1633,12 +1788,26 @@
     if (otomatik === 'silindi') mesaj(true, 'Hesabın silindi.', 'girisMsg');
     else if (otomatik) mesaj(false, 'Bu telefonun kaydı kapatılmış. Yöneticinizden yeni kod isteyin.', 'girisMsg');
   }
+  // Kuryenin kendi çıkışı (29.12): bekleyen iş varsa önce gönderilir; kalan olursa sayısı söylenir ve ayrıca onay istenir
+  async function cikisIste() {
+    if (!confirm('Bu telefondan çıkış yapılsın mı? Tekrar girmek için yöneticinizden yeni kod gerekir.')) return;
+    const oturum = anahtar, b = $('btnCikis');
+    if (kuyruk.bekleyen().length) {
+      mesaj(true, 'Bekleyen işlemler gönderiliyor…');
+      b.disabled = true;
+      try { await kuyruk.bitince(); await kuyruk.isle({ hemen: true }); } finally { b.disabled = false; }
+      if (anahtar !== oturum) return; // bu arada merkez cihazı kapattı: otomatik çıkış yapıldı
+      const kalan = kuyruk.bekleyen();
+      if (kalan.length && !confirm(`${kalan.length} işlem merkeze gönderilemedi: ${[...new Set(kalan.map(C.islemAdi))].join(', ')}.\nÇıkarsan bunlar silinir, kaydedilmez. Yine de çıkılsın mı?`)) return;
+    }
+    cikis(false);
+  }
 
   // ------------------------------------------------------------------ olaylar
   $('btnGiris').onclick = giris;
   $('kod').addEventListener('keydown', (e) => { if (e.key === 'Enter') giris(); });
-  $('btnMesai').onclick = () => { if (!ozet) return; if (ozet.mesaide) bitirAc(); else mesaiDegistir(); };
-  tutBagla($('btnBitir'), () => { bitirKapat(); if (!bitirEngel) mesaiDegistir(); });
+  $('btnMesai').onclick = () => { if (!ozet) return; if (ozet.mesaide) bitirAc(); else mesaiDegistir(true); };
+  tutBagla($('btnBitir'), () => { bitirKapat(); if (!bitirEngel) mesaiDegistir(false); });
   $('btnHesapSil').onclick = hesapSilAc;
   $('btnHesapSilVazgec').onclick = hesapSilKapat;
   $('btnHesapSilTamam').onclick = () => $('hesapSilSonuc').classList.add('hidden');
@@ -1655,7 +1824,8 @@
   $('btnHazirlik').onclick = () => { goster('ekHazirlik'); if (window.JTHazirlik) window.JTHazirlik.yenile(); };
   $('btnGeri').onclick = () => { goster(anaEkran()); yenile(); };
   $('btnPanel').onclick = () => panelAc(null);
-  $('btnCikis').onclick = () => cikis(false);
+  $('btnCikis').onclick = cikisIste;
+  $('btnKayipGordum').onclick = () => { yerel.yaz('jt_kayip', null); kayipCiz(); };
   $('btnNedenGonder').onclick = nedenGonder;
   $('btnNedenVazgec').onclick = nedenKapat;
   tutBagla($('btnIptalGordum'), iptalGordum);
@@ -1679,14 +1849,21 @@
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     const v = b.dataset;
+    if (v.teklifAc || v.teklifGec || v.teklifGit) teklifDegisti = 0; // kurye kendisi seçti: sonraki "al" sayılır
     if (b.classList.contains('eylem')) b.disabled = true; // tek dokunuşluk eylem: çift basma iki kez göndermesin (yeniden çizimde açılır)
     if (v.panelAc) panelAc(v.panelAc);
-    else if (v.al) al(v.al, v.dk || C.varisAyari(ozet).secenekler[0]);
+    else if (v.al) { if (Date.now() - teklifDegisti >= TEKLIF_DEGISTI_MS) al(v.al, v.dk || C.varisAyari(ozet).secenekler[0]); }
     else if (v.sekme) sekmeSec(v.sekme);
     else if (v.paket) { secili = v.paket; gorevCiz(); }
-    else if (v.teklifAc) { teklifElle = true; teklifSira = 0; teklifCiz(); gorevCiz(); }
+    else if (v.havuzIn) havuzaIn();
+    else if (v.teklifAc) havuzdanAc(v.teklifAc);
     else if (v.teklifGec) { gecilen.set(v.teklifGec, Date.now() + saatSapma); teklifElle = false; teklifCiz(); gorevCiz(); }
-    else if (v.teklifGit) { teklifSira += Number(v.teklifGit); teklifCiz(); }
+    else if (v.teklifGit) {
+      teklifSira += Number(v.teklifGit);
+      teklifKimlik = null; // kurye kendisi geçti
+      if (havuzdan) { const l = havuzYeni(); teklifSira = Math.max(0, Math.min(teklifSira, l.length - 1)); havuzdan = l[teklifSira] ? l[teklifSira].id : null; }
+      teklifCiz();
+    }
     else if (v.varis) varisSec(v.varis);
     else if (v.varisSor) varisSor(v.varisSor);
     else if (v.gecikiyorum) gecikiyorum(v.gecikiyorum, b);
@@ -1703,7 +1880,7 @@
     else if (v.konum === 'geri') konumGeriAl();
     else if (v.islem && v.islem !== 'bekliyor') islem(v.islem, v.siparis);
   });
-  window.addEventListener('online', () => yenile());
+  window.addEventListener('online', () => { cikisY.gonder().catch(() => {}); yenile(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { varislariGuncelle(); yenile(); bildirimdenAcildiMi(); if (anahtar && webMi()) webBildirimTazele(); } });
   setInterval(() => { if (anahtar && !document.hidden) yenile(); }, 15000);
   setInterval(saniyelik, 1000); // teklif geri sayımı, "Şimdi değil" süresi, varış yazısı
@@ -1715,6 +1892,7 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden && sesKayit) sesBitir('birak'); }); // arkaya gidince o ana kadarki gider
   setInterval(konumTik, 5000); // konum: rıza + vardiya + ekran açıkken en çok 30 sn'de bir gider (yönetici kendisi sayar)
 
+  if (AYAR.merkez) cikisY.gonder().catch(() => {}); // açılış: internet yokken yapılmış çıkış varsa merkeze şimdi söylenir
   if (!AYAR.merkez) {
     goster('ekGiris');
     mesaj(false, 'Merkez ayarlanmadı (uygulama derlemesinde merkez adresi yok).', 'girisMsg');
@@ -1729,8 +1907,9 @@
     goster('ekGiris');
     if (baskaMerkezKaydi) mesaj(false, 'Bu tarayıcıda başka bir JetTakip merkezinin kaydı var. Burada kodla giriş yaparsanız o kayıt bu tarayıcıdan kalkar.', 'girisMsg');
   }
+  kayipCiz(); // önceki oturumdan kalan "kaydedilemedi" listesi
   temaDugmeleri();
-  window.JTUygulama = { ortam: () => (iosUygulamaMi() ? 'ios' : webMi() ? 'web' : 'android'), yenile, kuyruk, panelAdresi, bildirimdenAcildiMi, sekmeSec, webBildirimAc, webBildirimTazele, webDurumu: () => webDurum,
+  window.JTUygulama = { havuzSatirlari, ortam: () => (iosUygulamaMi() ? 'ios' : webMi() ? 'web' : 'android'), yenile, kuyruk, panelAdresi, bildirimdenAcildiMi, sekmeSec, webBildirimAc, webBildirimTazele, webDurumu: () => webDurum,
     // konum (03.12): sanal deneme / testler için durum ve elle tetikleme
     konum: { durum: () => ({ okundu: konumY.destek() !== null, destek: konumY.destek(), riza: Boolean(konumY.durum() && konumY.durum().riza), sonSonuc: konumY.sonSonuc(),
       sorulacak: konumKurye() && konumY.sorulsunMu({ mesaide: Boolean(ozet && ozet.mesaide) }) }), tik: konumTik, tazele: () => konumTazele(true) },
